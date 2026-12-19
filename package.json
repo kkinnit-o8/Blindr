@@ -1,0 +1,34 @@
+{
+  "name": "blindr",
+  "version": "1.0.0",
+  "description": "Blindfold chess trainer PWA: a step-by-step path from square colours to winning a 3-board blindfold simul, by voice.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "puzzles": "node scripts/gen-puzzles.ts",
+    "icons": "node scripts/gen-icons.mjs",
+    "e2e": "node tests/e2e/smoke.ts && node tests/e2e/voice.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kkinnit-o8/Blindr.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "bugs": {
+    "url": "https://github.com/kkinnit-o8/Blindr/issues"
+  },
+  "homepage": "https://github.com/kkinnit-o8/Blindr#readme",
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "vite": "^6.4.6",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  },
+  "type": "module",
+  "private": true
+}
