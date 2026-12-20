@@ -2,10 +2,13 @@
 // says is spoken (if voice is on) and shown as text; input comes from the mic,
 // the text box, or the context buttons.
 import { AbortError, voice } from '../../voice/speech.ts';
-import { data } from '../../store.ts';
+import { data, save } from '../../store.ts';
 import { h, clear, sleep } from '../dom.ts';
 import { boardSvg } from '../boardview.ts';
 import type { BoardOptions } from '../boardview.ts';
+import { icon } from '../icons.ts';
+import { pieceIcon } from '../pieces.ts';
+import { KING, QUEEN, ROOK, BISHOP, KNIGHT, PAWN } from '../../chess/board.ts';
 
 export type PadKind = 'color' | 'yesno' | 'number' | 'square' | 'squareOrNone' | 'piece' | 'move' | 'next' | null;
 
@@ -15,9 +18,31 @@ export interface Chip {
   title?: string;
 }
 
+export interface BoardStatus {
+  n: number;
+  /** e.g. "move 12" */
+  label: string;
+  state: 'active' | 'waiting' | 'win' | 'loss' | 'draw';
+}
+
+type WakeLockNav = Navigator & { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } };
+type PausableVoice = typeof voice & { setPaused?: (p: boolean) => void };
+
 export class SessionShell {
   root: HTMLElement;
   aborted = false;
+  /** True while the user has paused the session (pause button, "pause" command, or the app went to the background). */
+  paused = false;
+  /** Set once the result view is shown: the session itself is over. */
+  finished = false;
+  padKind: PadKind = null;
+  onExit: (() => void) | null = null;
+  /**
+   * Called when the session should recap after a pause from the pause button or after returning
+   * from the background ("Welcome back. Board 2: Knight f6. Your move."). Sessions set this.
+   */
+  onResume: (() => string | string[] | null) | null = null;
+
   private titleEl: HTMLElement;
   private progressEl: HTMLElement;
   private promptEl: HTMLElement;
@@ -25,34 +50,52 @@ export class SessionShell {
   private heardEl: HTMLElement;
   private statusEl: HTMLElement;
   private micBtn: HTMLButtonElement;
+  private pauseBtn: HTMLButtonElement;
   private padEl: HTMLElement;
   private chipsEl: HTMLElement;
   private boardEl: HTMLElement;
+  private stripEl: HTMLElement;
   private inputEl: HTMLInputElement;
   private mainEl: HTMLElement;
+  private footEl: HTMLElement;
+  private overlayEl: HTMLElement;
+  private darkEl: HTMLElement;
+  private darkStatus: HTMLElement;
   private unsub: () => void;
   private wakeLock: { release(): Promise<void> } | null = null;
   private boardTimer: ReturnType<typeof setTimeout> | null = null;
-  private keyHandler: (e: KeyboardEvent) => void;
-  onExit: (() => void) | null = null;
+  private busy = false;
+  private eyesClosed = false;
+  private resumeWaiters: (() => void)[] = [];
+  private pausedAt = 0;
+  private pausedTotal = 0;
+  private readonly startedAt = Date.now();
+  private historyPushed = false;
+  private closed = false;
+  private pieceColorSel: 'white' | 'black' = 'white';
+  private readonly listeners: [EventTarget, string, EventListener][] = [];
 
   constructor(title: string) {
     this.titleEl = h('div', { class: 'sess-title' }, title);
     this.progressEl = h('div', { class: 'sess-progress' });
     this.promptEl = h('div', { class: 'sess-prompt', 'aria-live': 'polite' });
-    this.logEl = h('div', { class: 'sess-log' });
+    this.logEl = h('div', { class: 'sess-log', 'aria-label': 'Conversation so far' });
     this.heardEl = h('div', { class: 'sess-heard' });
-    this.statusEl = h('span', { class: 'sess-status' });
-    this.micBtn = h('button', { class: 'mic-btn', type: 'button', title: 'Microphone (Space)', onclick: () => this.toggleMic() }, '🎤');
+    this.statusEl = h('span', { class: 'sess-status', role: 'status' });
+    this.stripEl = h('div', { class: 'sess-strip hidden', 'aria-label': 'Boards' });
+    this.micBtn = h('button', { class: 'mic-btn', type: 'button', onclick: () => this.toggleMic() }, icon('mic', 24));
+    this.pauseBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Pause', title: 'Pause (P)', onclick: () => void this.userPause() }, icon('pause'));
     this.padEl = h('div', { class: 'sess-pad' });
     this.chipsEl = h('div', { class: 'sess-chips' });
     this.boardEl = h('div', { class: 'sess-board hidden' });
     this.inputEl = h('input', {
       class: 'sess-input',
       type: 'text',
-      placeholder: voice.sttSupported ? 'Speak, or type here (e.g. Nf3, knight f3, repeat)' : 'Type here (e.g. Nf3, knight f3, repeat)',
+      'aria-label': 'Type your answer or a command',
+      placeholder: voice.sttSupported ? 'Speak, or type (Nf3, knight f3, repeat)' : 'Type here (Nf3, knight f3, repeat)',
       autocomplete: 'off',
       autocapitalize: 'off',
+      autocorrect: 'off',
       spellcheck: 'false',
       enterkeyhint: 'send',
     });
@@ -72,48 +115,138 @@ export class SessionShell {
       h('button', { class: 'btn', type: 'submit' }, 'Send'),
     );
     this.mainEl = h('div', { class: 'sess-main' }, this.promptEl, this.boardEl, this.heardEl, this.logEl);
+    this.footEl = h('footer', { class: 'sess-foot' }, this.padEl, this.chipsEl, h('div', { class: 'sess-inputrow' }, this.micBtn, form));
+    this.overlayEl = h('div', { class: 'sess-overlay hidden' });
+    this.darkStatus = h('div', { class: 'dark-status' });
+    this.darkEl = this.buildDark();
     this.root = h(
       'div',
-      { class: 'session' },
+      { class: 'session', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h(
         'header',
         { class: 'sess-head' },
-        h('button', { class: 'icon-btn', type: 'button', title: 'Exit', 'aria-label': 'Exit', onclick: () => this.requestExit() }, '✕'),
+        h('button', { class: 'icon-btn', type: 'button', title: 'Stop (Esc)', 'aria-label': 'Stop the session', onclick: () => this.requestExit() }, icon('close')),
         h('div', { class: 'sess-head-text' }, this.titleEl, this.progressEl),
         this.statusEl,
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Eyes closed mode', title: 'Eyes closed: black screen, tap anywhere to talk', onclick: () => this.setEyesClosed(true) }, icon('eyeOff')),
+        this.pauseBtn,
       ),
-      this.mainEl,
-      h('footer', { class: 'sess-foot' }, this.padEl, this.chipsEl, h('div', { class: 'sess-inputrow' }, this.micBtn, form)),
+      this.stripEl,
+      h('div', { class: 'sess-body' }, this.mainEl, this.footEl),
+      this.overlayEl,
+      this.darkEl,
     );
     this.unsub = voice.onChange(() => this.renderStatus());
-    this.keyHandler = (e: KeyboardEvent) => {
-      if (e.target === this.inputEl) {
-        if (e.key === 'Escape') this.inputEl.blur();
-        return;
-      }
-      if (e.key === ' ' || e.code === 'Space') {
-        e.preventDefault();
-        if (voice.sttSupported) voice.listenOnce();
-      } else if (e.key === 'Escape') this.requestExit();
-      else if (e.key === 'Enter' && this.padKind === 'next') voice.submit('next');
-      else if (e.key.length === 1 && /[a-z0-9]/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        this.inputEl.focus();
-      }
-    };
-    document.addEventListener('keydown', this.keyHandler);
+
+    this.on(document, 'keydown', (e) => this.onKey(e as KeyboardEvent));
+    this.on(document, 'visibilitychange', () => this.onVisibility());
+    this.on(window, 'popstate', () => {
+      // Back (browser button or swipe) leaves the session instead of the page.
+      if (this.closed || !this.historyPushed) return;
+      this.historyPushed = false;
+      this.requestExit();
+    });
+    const vv = window.visualViewport;
+    if (vv) {
+      const fit = (): void => {
+        // Keep the whole session above the on-screen keyboard.
+        this.root.style.height = `${vv.height}px`;
+        this.root.style.top = `${vv.offsetTop}px`;
+      };
+      this.on(vv, 'resize', fit);
+      this.on(vv, 'scroll', fit);
+      fit();
+    }
+
     document.body.appendChild(this.root);
     document.body.classList.add('in-session');
+    // Keep keyboard focus and screen readers inside the session.
+    document.getElementById('app')?.setAttribute('inert', '');
+    try {
+      // "Again" reuses the entry of the session it replaces.
+      if (!(history.state as { blindrSession?: boolean } | null)?.blindrSession) history.pushState({ blindrSession: true }, '');
+      this.historyPushed = true;
+    } catch {
+      /* history not available (sandboxed frame) */
+    }
     this.renderStatus();
     void this.requestWakeLock();
+    if (data.settings.eyesClosed) this.setEyesClosed(true);
   }
+
+  private on(target: EventTarget, type: string, fn: EventListener): void {
+    target.addEventListener(type, fn);
+    this.listeners.push([target, type, fn]);
+  }
+
+  // ---------- environment ----------
 
   private async requestWakeLock(): Promise<void> {
     try {
-      const nav = navigator as Navigator & { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } };
-      if (nav.wakeLock) this.wakeLock = await nav.wakeLock.request('screen');
+      const nav = navigator as WakeLockNav;
+      if (!nav.wakeLock || this.closed || document.visibilityState !== 'visible') return;
+      void this.wakeLock?.release().catch(() => undefined);
+      this.wakeLock = await nav.wakeLock.request('screen');
+      if (this.closed) void this.wakeLock.release().catch(() => undefined);
     } catch {
-      /* not available */
+      /* not available, or refused (low battery) */
     }
+  }
+
+  private onVisibility(): void {
+    if (this.closed) return;
+    if (document.visibilityState === 'visible') {
+      // The browser drops the wake lock whenever the page is hidden.
+      void this.requestWakeLock();
+    } else if (data.settings.autoPause && !this.finished && !this.aborted && !this.paused) {
+      void this.userPause(true);
+    }
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (this.closed || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector('.scrim')) return;
+    if (this.paused) {
+      if (e.key === 'Escape') this.requestExit();
+      else if (e.key === ' ' || e.key === 'Enter' || e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        this.resume();
+      }
+      return;
+    }
+    if (this.finished) {
+      if (e.key === 'Escape') this.requestExit();
+      return;
+    }
+    if (e.target === this.inputEl) {
+      if (e.key === 'Escape') this.inputEl.blur();
+      return;
+    }
+    const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+    if (e.key === ' ' || e.code === 'Space') {
+      if (tag === 'BUTTON' || tag === 'SUMMARY') return; // let Space press the focused button
+      e.preventDefault();
+      this.talk();
+    } else if (e.key === 'Escape') {
+      if (this.eyesClosed) this.setEyesClosed(false);
+      else this.requestExit();
+    } else if (e.key === 'Enter' && this.padKind === 'next' && tag !== 'BUTTON') {
+      e.preventDefault();
+      voice.submit('next');
+    } else if (e.key.toLowerCase() === 'p' && tag !== 'BUTTON') {
+      void this.userPause();
+    } else if (e.key.length === 1 && /[a-z0-9]/i.test(e.key) && !this.eyesClosed) {
+      this.inputEl.focus();
+    }
+  }
+
+  // ---------- microphone ----------
+
+  private talk(): void {
+    if (!voice.sttSupported) return;
+    if (data.settings.handsFree) {
+      if (!voice.micOn) voice.setMic(true);
+    } else voice.listenOnce();
   }
 
   private toggleMic(): void {
@@ -128,7 +261,10 @@ export class SessionShell {
   private renderStatus(): void {
     let s: string;
     let cls = '';
-    if (voice.speaking) {
+    if (this.busy && !voice.speaking) {
+      s = 'Thinking…';
+      cls = 'busy';
+    } else if (voice.speaking) {
       s = 'Speaking…';
       cls = 'speaking';
     } else if (voice.listening) {
@@ -139,14 +275,170 @@ export class SessionShell {
       s = 'Mic unavailable';
       cls = 'error';
     } else if (data.settings.handsFree && !voice.micOn) s = 'Mic off';
-    else if (!data.settings.handsFree) s = 'Press 🎤 or Space to talk';
+    else if (!data.settings.handsFree) s = 'Tap the mic or press Space';
     else s = voice.waiting ? 'Starting mic…' : '';
     this.statusEl.textContent = s;
-    this.statusEl.className = 'sess-status ' + cls;
-    this.micBtn.className = 'mic-btn ' + cls + (data.settings.handsFree && voice.micOn ? ' on' : '');
+    this.statusEl.className = `sess-status ${cls}`;
+    const micLive = data.settings.handsFree && voice.micOn;
+    this.micBtn.className = `mic-btn ${cls} ${micLive ? 'on' : ''}`;
+    const label = !voice.sttSupported ? 'Microphone not available' : data.settings.handsFree ? (voice.micOn ? 'Turn the microphone off' : 'Turn the microphone on') : 'Talk (Space)';
+    this.micBtn.setAttribute('aria-label', label);
+    this.micBtn.title = label;
+    clear(this.micBtn);
+    this.micBtn.append(icon(voice.sttSupported && !voice.sttBlocked && (!data.settings.handsFree || voice.micOn) ? 'mic' : 'micOff', 24));
+    this.darkStatus.textContent = s || (data.settings.handsFree ? 'Listening…' : 'Tap to talk');
+    this.darkStatus.className = `dark-status ${cls}`;
     if (voice.interim) this.heardEl.textContent = `Hearing: ${voice.interim}`;
-    if (voice.sttError && voice.sttBlocked) this.heardEl.textContent = voice.sttError;
+    if (voice.sttError && voice.sttBlocked) {
+      this.heardEl.textContent = voice.sttError;
+      // Without a working mic the black screen would be a dead end.
+      if (this.eyesClosed) this.setEyesClosed(false);
+    }
   }
+
+  // ---------- eyes closed ----------
+
+  private buildDark(): HTMLElement {
+    let lastTap = 0;
+    let tapTimer: ReturnType<typeof setTimeout> | null = null;
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    let held = false;
+    const surface = h(
+      'button',
+      {
+        class: 'dark-surface',
+        type: 'button',
+        'aria-label': 'Tap to talk. Double tap to hear the last thing again. Hold to pause.',
+        onpointerdown: () => {
+          held = false;
+          holdTimer = setTimeout(() => {
+            held = true;
+            void this.userPause();
+          }, 650);
+        },
+        onpointerup: () => {
+          if (holdTimer) clearTimeout(holdTimer);
+        },
+        onpointerleave: () => {
+          if (holdTimer) clearTimeout(holdTimer);
+        },
+        onclick: () => {
+          if (held) return;
+          const now = Date.now();
+          if (now - lastTap < 320) {
+            if (tapTimer) clearTimeout(tapTimer);
+            lastTap = 0;
+            voice.submit('repeat');
+            return;
+          }
+          lastTap = now;
+          tapTimer = setTimeout(() => this.talk(), 330);
+        },
+      },
+      this.darkStatus,
+      h('div', { class: 'dark-hint' }, 'Tap: talk · Double tap: repeat · Hold: pause'),
+    );
+    return h('div', { class: 'sess-dark hidden' }, h('button', { class: 'btn small ghost dark-exit', type: 'button', onclick: () => this.setEyesClosed(false) }, icon('eye', 16), 'Open eyes'), surface);
+  }
+
+  setEyesClosed(on: boolean): void {
+    if (on && (!voice.sttSupported || !data.settings.voiceEnabled)) {
+      this.note(voice.sttSupported ? 'Eyes closed mode needs the voice turned on (Settings).' : 'Eyes closed mode needs speech recognition, which this browser does not offer.', 'bad');
+      return;
+    }
+    this.eyesClosed = on;
+    this.darkEl.classList.toggle('hidden', !on);
+    if (on) (this.darkEl.querySelector('.dark-surface') as HTMLElement).focus();
+  }
+
+  // ---------- pause ----------
+
+  /** Milliseconds this session has been running, not counting paused time. */
+  activeMs(): number {
+    return Date.now() - this.startedAt - this.pausedTotal - (this.paused ? Date.now() - this.pausedAt : 0);
+  }
+
+  private showPaused(auto: boolean): void {
+    clear(this.overlayEl);
+    this.overlayEl.append(
+      h(
+        'div',
+        { class: 'pause-card' },
+        icon('pause', 30),
+        h('h2', {}, 'Paused'),
+        h('p', { class: 'muted' }, auto ? 'Blindr paused while the app was in the background. Nothing was lost.' : 'Take your time. The position stays exactly as it is.'),
+        h('button', { class: 'btn primary big block', type: 'button', onclick: () => this.resume() }, icon('play', 18), 'Resume'),
+        h('button', { class: 'btn ghost block', type: 'button', onclick: () => this.requestExit() }, 'Stop the session'),
+      ),
+    );
+    this.overlayEl.classList.remove('hidden');
+    (this.overlayEl.querySelector('.btn.primary') as HTMLElement).focus();
+  }
+
+  private enterPause(auto: boolean): void {
+    this.paused = true;
+    this.pausedAt = Date.now();
+    (voice as PausableVoice).setPaused?.(true);
+    this.showPaused(auto);
+  }
+
+  private resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    this.pausedTotal += Date.now() - this.pausedAt;
+    this.overlayEl.classList.add('hidden');
+    clear(this.overlayEl);
+    voice.unlock();
+    (voice as PausableVoice).setPaused?.(false);
+    void this.requestWakeLock();
+    const waiters = this.resumeWaiters;
+    this.resumeWaiters = [];
+    waiters.forEach((w) => w());
+    if (this.eyesClosed) (this.darkEl.querySelector('.dark-surface') as HTMLElement).focus();
+  }
+
+  /** Pause from the button, a key, or the app going to the background; recaps via `onResume` afterwards. */
+  private async userPause(auto = false): Promise<void> {
+    if (this.paused || this.finished || this.aborted || this.closed) return;
+    this.enterPause(auto);
+    await new Promise<void>((r) => this.resumeWaiters.push(r));
+    if (this.aborted || this.closed) return;
+    let recap: string | string[] | null = null;
+    try {
+      recap = this.onResume?.() ?? null;
+    } catch (e) {
+      console.error(e);
+    }
+    if (recap && recap.length) {
+      try {
+        await this.say(recap);
+      } catch {
+        /* closed meanwhile */
+      }
+    }
+  }
+
+  /** Resolves immediately unless the session is paused; then when the user resumes. */
+  async waitWhilePaused(): Promise<void> {
+    while (this.paused && !this.aborted) await new Promise<void>((r) => this.resumeWaiters.push(r));
+    if (this.aborted) throw new AbortError();
+  }
+
+  /** Pause now (from a voice command). Shows the paused overlay and resolves when the user resumes. */
+  async pauseSession(): Promise<void> {
+    if (this.finished || this.closed) return;
+    if (!this.paused) this.enterPause(false);
+    await this.waitWhilePaused();
+  }
+
+  /** Speaking-rate change requested by voice ("slower" / "faster"). Returns the new rate. */
+  nudgeRate(delta: number): number {
+    data.settings.rate = Math.round(Math.min(1.6, Math.max(0.6, data.settings.rate + delta)) * 100) / 100;
+    save();
+    return data.settings.rate;
+  }
+
+  // ---------- output ----------
 
   setTitle(t: string): void {
     this.titleEl.textContent = t;
@@ -156,7 +448,35 @@ export class SessionShell {
     this.progressEl.textContent = t;
   }
 
-  private logLine(text: string, kind: string): void {
+  /** Show or hide a "thinking" indicator while the engine works. */
+  setBusy(busy: boolean): void {
+    if (this.busy === busy) return;
+    this.busy = busy;
+    this.renderStatus();
+  }
+
+  /** Simul overview: one entry per board, shown as a compact strip. `active` marks the board to move. */
+  setBoardStrip(boards: BoardStatus[]): void {
+    clear(this.stripEl);
+    this.stripEl.classList.toggle('hidden', boards.length < 2);
+    const word = { active: 'your move', waiting: 'waiting', win: 'won', loss: 'lost', draw: 'drawn' };
+    for (const b of boards)
+      this.stripEl.append(
+        h('div', { class: `strip-board ${b.state}`, 'aria-label': `Board ${b.n}: ${word[b.state]}, ${b.label}`, 'aria-current': b.state === 'active' ? 'true' : null }, h('span', { class: 'strip-n' }, String(b.n)), h('span', { class: 'strip-label' }, b.state === 'win' ? 'Won' : b.state === 'loss' ? 'Lost' : b.state === 'draw' ? 'Draw' : b.label)),
+      );
+  }
+
+  /** The prompt on screen is not repeated in the log until something newer replaces it. */
+  private pendingLog: { text: string; kind: string } | null = null;
+
+  private logLine(text: string, kind: string, isPrompt = false): void {
+    const prev = this.pendingLog;
+    this.pendingLog = null;
+    if (prev) this.logLine(prev.text, prev.kind);
+    if (isPrompt) {
+      this.pendingLog = { text, kind };
+      return;
+    }
     if (!data.settings.showText && kind === 'app') return;
     this.logEl.prepend(h('div', { class: `log-line log-${kind}` }, text));
     while (this.logEl.childElementCount > 40) this.logEl.lastElementChild?.remove();
@@ -170,11 +490,12 @@ export class SessionShell {
   /** Speak (and show) text. Throws AbortError if the session was closed. */
   async say(text: string | string[], kind: 'app' | 'good' | 'bad' = 'app'): Promise<void> {
     if (this.aborted) throw new AbortError();
+    await this.waitWhilePaused();
     const parts = Array.isArray(text) ? text : [text];
     const shown = parts.join(' ');
     this.promptEl.textContent = data.settings.showText ? shown : '•••';
     this.promptEl.className = `sess-prompt prompt-${kind}`;
-    this.logLine(shown, kind);
+    this.logLine(shown, kind, true);
     await voice.speak(parts);
     if (this.aborted) throw new AbortError();
   }
@@ -182,6 +503,7 @@ export class SessionShell {
   /** Wait for the next input (voice, typed or button). */
   async input(): Promise<string[]> {
     if (this.aborted) throw new AbortError();
+    await this.waitWhilePaused();
     const alts = await voice.waitInput();
     if (this.aborted) throw new AbortError();
     this.heardEl.textContent = `You: ${alts[0]}`;
@@ -189,23 +511,23 @@ export class SessionShell {
     return alts;
   }
 
-  padKind: PadKind = null;
-  private pieceColorSel: 'white' | 'black' = 'white';
+  // ---------- answer pads ----------
 
   setPad(kind: PadKind): void {
     this.padKind = kind;
     clear(this.padEl);
+    this.padEl.className = `sess-pad pad-${kind ?? 'none'}`;
     const send = (t: string) => () => voice.submit(t);
-    const btn = (label: string, text: string, cls = '') => h('button', { type: 'button', class: `pad-btn ${cls}`, onclick: send(text) }, label);
+    const btn = (label: string | Node, text: string, cls = ''): HTMLElement => h('button', { type: 'button', class: `pad-btn ${cls}`, onclick: send(text) }, label);
     switch (kind) {
       case 'color':
-        this.padEl.append(btn('Light', 'light', 'wide light'), btn('Dark', 'dark', 'wide dark'));
+        this.padEl.append(h('div', { class: 'pad-pair' }, btn('Light', 'light', 'light'), btn('Dark', 'dark', 'dark')));
         break;
       case 'yesno':
-        this.padEl.append(btn('Yes', 'yes', 'wide'), btn('No', 'no', 'wide'));
+        this.padEl.append(h('div', { class: 'pad-pair' }, btn('Yes', 'yes'), btn('No', 'no')));
         break;
       case 'number':
-        for (let i = 0; i <= 8; i++) this.padEl.append(btn(String(i), String(i)));
+        this.padEl.append(h('div', { class: 'pad-grid nine' }, ...Array.from({ length: 9 }, (_, i) => btn(String(i), String(i)))));
         break;
       case 'square':
       case 'squareOrNone':
@@ -218,7 +540,7 @@ export class SessionShell {
         this.padEl.append(this.movePad());
         break;
       case 'next':
-        this.padEl.append(btn('Next ▶', 'next', 'wide primary'));
+        this.padEl.append(h('button', { type: 'button', class: 'btn primary big block', onclick: send('next') }, 'Next', icon('chevronRight', 18)));
         break;
       default:
         break;
@@ -227,52 +549,49 @@ export class SessionShell {
 
   private squarePad(withNone: boolean): HTMLElement {
     let file = '';
-    const fileRow = h('div', { class: 'pad-row' });
-    const rankRow = h('div', { class: 'pad-row' });
-    const files = 'abcdefgh'.split('');
-    const fileBtns = files.map((f) =>
+    const fileBtns = 'abcdefgh'.split('').map((f) =>
       h(
         'button',
         {
           type: 'button',
-          class: 'pad-btn small',
+          class: 'pad-btn',
+          'aria-pressed': 'false',
           onclick: (e: Event) => {
             file = f;
-            fileBtns.forEach((b) => b.classList.remove('sel'));
-            (e.currentTarget as HTMLElement).classList.add('sel');
+            fileBtns.forEach((b) => b.setAttribute('aria-pressed', 'false'));
+            (e.currentTarget as HTMLElement).setAttribute('aria-pressed', 'true');
           },
         },
         f,
       ),
     );
-    fileRow.append(...fileBtns);
-    for (let r = 1; r <= 8; r++)
-      rankRow.append(
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'pad-btn small',
-            onclick: () => {
-              if (file) voice.submit(file + r);
-            },
-          },
-          String(r),
-        ),
-      );
-    const wrap = h('div', { class: 'pad-col' }, fileRow, rankRow);
-    if (withNone) wrap.append(h('div', { class: 'pad-row' }, h('button', { type: 'button', class: 'pad-btn', onclick: () => voice.submit('none') }, 'None / captured')));
-    return wrap;
-  }
-
-  private piecePad(): HTMLElement {
-    const colorRow = h('div', { class: 'pad-row' });
-    const mk = (c: 'white' | 'black') =>
+    const rankBtns = '12345678'.split('').map((r) =>
       h(
         'button',
         {
           type: 'button',
-          class: `pad-btn ${this.pieceColorSel === c ? 'sel' : ''}`,
+          class: 'pad-btn',
+          onclick: () => {
+            if (file) voice.submit(file + r);
+            else this.heardEl.textContent = 'Pick the file (a to h) first, then the rank.';
+          },
+        },
+        r,
+      ),
+    );
+    const wrap = h('div', { class: 'pad-col' }, h('div', { class: 'pad-grid eight', role: 'group', 'aria-label': 'File' }, ...fileBtns), h('div', { class: 'pad-grid eight', role: 'group', 'aria-label': 'Rank' }, ...rankBtns));
+    if (withNone) wrap.append(h('button', { type: 'button', class: 'pad-btn wide', onclick: () => voice.submit('none') }, 'None / captured'));
+    return wrap;
+  }
+
+  private piecePad(): HTMLElement {
+    const mk = (c: 'white' | 'black'): HTMLElement =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'pad-btn',
+          'aria-pressed': String(this.pieceColorSel === c),
           onclick: () => {
             this.pieceColorSel = c;
             this.setPad('piece');
@@ -280,43 +599,49 @@ export class SessionShell {
         },
         c === 'white' ? 'White' : 'Black',
       );
-    colorRow.append(mk('white'), mk('black'), h('button', { type: 'button', class: 'pad-btn', onclick: () => voice.submit('empty') }, 'Empty'));
-    const pieceRow = h('div', { class: 'pad-row' });
-    for (const [g, name] of [
-      ['♚', 'king'],
-      ['♛', 'queen'],
-      ['♜', 'rook'],
-      ['♝', 'bishop'],
-      ['♞', 'knight'],
-      ['♟\uFE0E', 'pawn'],
-    ])
-      pieceRow.append(h('button', { type: 'button', class: 'pad-btn glyph', title: name, onclick: () => voice.submit(`${this.pieceColorSel} ${name}`) }, g));
+    const colorRow = h('div', { class: 'pad-grid three' }, mk('white'), mk('black'), h('button', { type: 'button', class: 'pad-btn', onclick: () => voice.submit('empty') }, 'Empty'));
+    const pieceRow = h('div', { class: 'pad-grid six' });
+    const white = this.pieceColorSel === 'white';
+    for (const [type, name] of [
+      [KING, 'king'],
+      [QUEEN, 'queen'],
+      [ROOK, 'rook'],
+      [BISHOP, 'bishop'],
+      [KNIGHT, 'knight'],
+      [PAWN, 'pawn'],
+    ] as [number, string][])
+      pieceRow.append(h('button', { type: 'button', class: 'pad-btn piece', title: name, 'aria-label': `${this.pieceColorSel} ${name}`, onclick: () => voice.submit(`${this.pieceColorSel} ${name}`) }, pieceIcon(type, white, 30)));
     return h('div', { class: 'pad-col' }, colorRow, pieceRow);
   }
 
   private movePad(): HTMLElement {
     let text = '';
-    const display = h('div', { class: 'move-display' }, '…');
-    const upd = () => (display.textContent = text || '…');
+    const display = h('div', { class: 'move-display', 'aria-live': 'polite' }, '…');
+    const upd = (): void => {
+      display.textContent = text || '…';
+    };
     const add = (t: string) => () => {
       text += t;
       upd();
     };
-    const b = (label: string, fn: () => void, cls = 'small') => h('button', { type: 'button', class: `pad-btn ${cls}`, onclick: fn }, label);
-    const pieces = h('div', { class: 'pad-row' }, ...['K', 'Q', 'R', 'B', 'N'].map((p) => b(p, add(p))), b('x', add('x')), b('O-O', () => voice.submit('O-O')), b('O-O-O', () => voice.submit('O-O-O')));
-    const files = h('div', { class: 'pad-row' }, ...'abcdefgh'.split('').map((f) => b(f, add(f))));
-    const ranks = h('div', { class: 'pad-row' }, ...'12345678'.split('').map((r) => b(r, add(r))));
+    const b = (label: string | Node, fn: () => void, cls = '', aria?: string): HTMLElement => h('button', { type: 'button', class: `pad-btn ${cls}`, onclick: fn, 'aria-label': aria }, label);
+    const pieces = h('div', { class: 'pad-grid eight' }, ...['K', 'Q', 'R', 'B', 'N'].map((p) => b(p, add(p))), b('x', add('x'), '', 'takes'), b('=', add('='), '', 'promotes to'), b('+', add('+'), '', 'check'));
+    const files = h('div', { class: 'pad-grid eight' }, ...'abcdefgh'.split('').map((f) => b(f, add(f))));
+    const ranks = h('div', { class: 'pad-grid eight' }, ...'12345678'.split('').map((r) => b(r, add(r))));
     const actions = h(
       'div',
-      { class: 'pad-row' },
+      { class: 'pad-actions' },
+      b('O-O', () => voice.submit('O-O'), '', 'castle kingside'),
+      b('O-O-O', () => voice.submit('O-O-O'), '', 'castle queenside'),
       display,
       b(
-        '⌫',
+        icon('undo', 18),
         () => {
           text = text.slice(0, -1);
           upd();
         },
-        'small',
+        '',
+        'Delete',
       ),
       b(
         'Play',
@@ -328,14 +653,15 @@ export class SessionShell {
         'primary',
       ),
     );
-    const details = h('details', { class: 'movepad' }, h('summary', {}, 'Move keypad'), h('div', { class: 'pad-col' }, pieces, files, ranks, actions));
-    return details;
+    return h('details', { class: 'movepad' }, h('summary', {}, icon('keyboard', 16), 'Move keypad'), h('div', { class: 'pad-col' }, pieces, files, ranks, actions));
   }
 
   setChips(chips: Chip[]): void {
     clear(this.chipsEl);
     for (const c of chips) this.chipsEl.append(h('button', { type: 'button', class: 'chip', title: c.title ?? '', onclick: () => voice.submit(c.cmd) }, c.label));
   }
+
+  // ---------- boards ----------
 
   showBoard(fen: string, opts: BoardOptions & { label?: string; ms?: number } = {}): void {
     if (this.boardTimer) clearTimeout(this.boardTimer);
@@ -356,83 +682,92 @@ export class SessionShell {
   }
 
   hideBoard(): void {
+    if (this.boardTimer) clearTimeout(this.boardTimer);
+    this.boardTimer = null;
     this.boardEl.classList.add('hidden');
     clear(this.boardEl);
   }
 
+  // ---------- lifecycle ----------
+
   /** Replace the main area with a results view. */
   showResult(content: HTMLElement): void {
+    this.finished = true;
+    if (this.paused) this.resume();
+    this.setEyesClosed(false);
     this.setPad(null);
     this.setChips([]);
+    this.setBusy(false);
     clear(this.mainEl);
     this.mainEl.append(content);
-    this.root.querySelector('.sess-foot')?.classList.add('hidden');
+    this.mainEl.scrollTop = 0;
+    this.footEl.classList.add('hidden');
+    this.stripEl.classList.add('hidden');
+    this.statusEl.classList.add('hidden');
+    this.pauseBtn.classList.add('hidden');
+    this.root.querySelector('[aria-label="Eyes closed mode"]')?.classList.add('hidden');
+    this.root.classList.add('finished');
+    void this.wakeLock?.release().catch(() => undefined);
+    this.wakeLock = null;
   }
 
   private requestExit(): void {
-    if (this.aborted) {
-      this.close();
+    if (this.closed) return;
+    if (this.aborted || this.finished) {
+      this.onExit ? this.onExit() : this.close();
       return;
     }
     this.aborted = true;
+    if (this.paused) this.resume();
     voice.abort();
     this.onExit?.();
   }
 
   abort(): void {
     this.aborted = true;
+    if (this.paused) this.resume();
     voice.abort();
   }
 
-  close(): void {
+  /**
+   * Remove the session view. `navigateTo` (a hash like "#/review/x") replaces the session's history
+   * entry; `keepHistory` leaves the entry for a session that starts right away; otherwise the entry
+   * is popped so Back does not land on a dead state.
+   */
+  close(opts: { navigateTo?: string; keepHistory?: boolean } = {}): void {
+    const { navigateTo, keepHistory } = opts;
+    if (this.closed) return;
+    this.closed = true;
     this.aborted = true;
+    (voice as PausableVoice).setPaused?.(false);
     voice.abort();
     this.unsub();
-    document.removeEventListener('keydown', this.keyHandler);
+    for (const [t, type, fn] of this.listeners) t.removeEventListener(type, fn);
     if (this.boardTimer) clearTimeout(this.boardTimer);
     void this.wakeLock?.release().catch(() => undefined);
+    this.resumeWaiters.splice(0).forEach((w) => w());
     this.root.remove();
     document.body.classList.remove('in-session');
+    document.getElementById('app')?.removeAttribute('inert');
+    if (navigateTo) {
+      try {
+        if (this.historyPushed) history.replaceState(null, '', navigateTo);
+        else location.hash = navigateTo;
+      } catch {
+        location.hash = navigateTo;
+      }
+    } else if (this.historyPushed && !keepHistory) {
+      try {
+        history.back();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.historyPushed = false;
   }
 
   async pause(ms: number): Promise<void> {
     await sleep(ms);
-    if (this.aborted) throw new AbortError();
+    await this.waitWhilePaused();
   }
-
-  // ----- contract for session code (implemented by the shell UI) -----
-
-  /** True while the user has paused the session (pause button, "pause" command, or the app went to the background). */
-  paused = false;
-
-  /** Show or hide a "thinking" indicator while the engine works. */
-  setBusy(_busy: boolean): void {}
-
-  /** Simul overview: one entry per board, shown as a compact strip. `active` marks the board to move. */
-  setBoardStrip(_boards: BoardStatus[]): void {}
-
-  /**
-   * Called by the shell when the session should recap after a pause or after returning from the
-   * background ("Welcome back. Board 2: Knight f6. Your move."). Sessions set this.
-   */
-  onResume: (() => string | string[] | null) | null = null;
-
-  /** Speak-rate change requested by voice ("slower" / "faster"). Returns the new rate. */
-  nudgeRate(delta: number): number {
-    data.settings.rate = Math.round(Math.min(1.6, Math.max(0.6, data.settings.rate + delta)) * 100) / 100;
-    return data.settings.rate;
-  }
-
-  /** Enter the paused state: stops listening and waits until the user resumes. Resolves when resumed. */
-  async waitWhilePaused(): Promise<void> {}
-
-  /** Pause now (from a voice command). The shell shows the paused overlay and resolves when the user resumes. */
-  async pauseSession(): Promise<void> {}
-}
-
-export interface BoardStatus {
-  n: number;
-  /** e.g. "move 12" */
-  label: string;
-  state: 'active' | 'waiting' | 'win' | 'loss' | 'draw';
 }

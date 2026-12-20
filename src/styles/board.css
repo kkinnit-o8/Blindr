@@ -1,0 +1,67 @@
+/* Chess board (shown only when you choose to look: peeks, reveals, reviews) */
+.board {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: var(--r-sm);
+  background: var(--board-frame);
+  box-shadow: var(--shadow-2), 0 0 0 4px var(--board-frame);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.sq-light {
+  fill: var(--sq-light);
+}
+.sq-dark {
+  fill: var(--sq-dark);
+}
+.sq-hl {
+  fill: var(--sq-hl);
+}
+.sq-mark {
+  fill: none;
+  stroke-width: 0.07px;
+}
+.coord {
+  font: 700 0.17px var(--font-ui);
+  pointer-events: none;
+}
+.coord.on-light {
+  fill: var(--sq-coord-on-light);
+}
+.coord.on-dark {
+  fill: var(--sq-coord-on-dark);
+}
+.pc.w {
+  --pc-fill: var(--pc-w-fill);
+  --pc-stroke: var(--pc-w-stroke);
+  --pc-detail: var(--pc-w-detail);
+}
+.pc.b {
+  --pc-fill: var(--pc-b-fill);
+  --pc-stroke: var(--pc-b-stroke);
+  --pc-detail: var(--pc-b-detail);
+}
+.pc-body {
+  fill: var(--pc-fill);
+  stroke: var(--pc-stroke);
+  stroke-width: 3.4;
+  stroke-linejoin: round;
+}
+.pc-line {
+  fill: none;
+  stroke: var(--pc-detail);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+}
+.pc-line.thin {
+  stroke-width: 2.6;
+}
+.pc-dot {
+  fill: var(--pc-detail);
+}
+.piece-icon {
+  width: 1.5em;
+  height: 1.5em;
+}
