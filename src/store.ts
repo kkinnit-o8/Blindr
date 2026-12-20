@@ -386,7 +386,7 @@ function normalizeActive(v: unknown): ActiveGame | null {
 export function normalize(raw: unknown): AppData {
   const d = isObj(raw) ? raw : {};
   const base = fresh();
-  return {
+  const out: AppData = {
     version: 2,
     createdAt: num(d.createdAt, base.createdAt),
     settings: normalizeSettings(d.settings),
@@ -440,6 +440,49 @@ export function normalize(raw: unknown): AppData {
     lastBackupAt: num(d.lastBackupAt, 0, 0),
     dismissed: record(d.dismissed, (x) => (typeof x === 'number' ? x : null)),
   };
+  // Data saved by the first version has neither of these: don't greet a returning user as
+  // a newcomer, and rebuild the daily log from the history that is there.
+  const hasHistory = out.games.length > 0 || out.puzzles.length > 0 || out.events.length > 0 || Object.keys(out.path).length > 0;
+  if (typeof d.onboarded !== 'boolean') out.onboarded = hasHistory;
+  if (!isObj(d.activity) && hasHistory) out.activity = activityFromHistory(out);
+  return out;
+}
+
+/**
+ * An estimate of past training time per day, from the timestamps of answers, puzzles and games:
+ * answers less than five minutes apart belong to one session.
+ */
+function activityFromHistory(d: AppData): AppData['activity'] {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const keyOf = (t: number): string => {
+    const x = new Date(t);
+    return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  };
+  const stamps: number[] = [];
+  const extra = new Map<string, number>();
+  for (const e of d.events) if (e.t > 0) stamps.push(e.t);
+  for (const p of d.puzzles) {
+    if (!(p.t > 0)) continue;
+    stamps.push(p.t);
+    extra.set(keyOf(p.t), (extra.get(keyOf(p.t)) ?? 0) + Math.min(Math.max(p.ms, 0), 600_000));
+  }
+  for (const g of d.games) {
+    if (!(g.t > 0)) continue;
+    stamps.push(g.t);
+    extra.set(keyOf(g.t), (extra.get(keyOf(g.t)) ?? 0) + Math.min(Math.max(g.durationMs, 0), 3 * 3600_000));
+  }
+  stamps.sort((a, b) => a - b);
+  const out: AppData['activity'] = {};
+  let prev = 0;
+  for (const t of stamps) {
+    const day = (out[keyOf(t)] ??= { ms: 0, n: 0 });
+    const gap = t - prev;
+    if (prev && gap < 300_000 && keyOf(prev) === keyOf(t)) day.ms += gap;
+    else day.n++;
+    prev = t;
+  }
+  for (const [k, ms] of extra) if (out[k]) out[k].ms = Math.min(Math.max(out[k].ms, ms), 3 * 3600_000);
+  return out;
 }
 
 // ---------- load / save ----------
