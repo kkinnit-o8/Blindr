@@ -1,7 +1,7 @@
 // Home: what to do next, today's training, readiness and the whole path.
-import { STEPS, currentStepIndex, isCompleted, isUnlocked } from '../../training/path.ts';
+import { STEPS, coreComplete, currentStepIndex, isCompleted, isUnlocked } from '../../training/path.ts';
 import type { Step } from '../../training/path.ts';
-import { recommendations } from '../../training/weakness.ts';
+import { recommendations, trainFor } from '../../training/weakness.ts';
 import { data, save } from '../../store.ts';
 import { h } from '../dom.ts';
 import { startSession } from '../session/run.ts';
@@ -55,6 +55,25 @@ export function pathScreen(): HTMLElement {
       ),
     );
 
+  // A nudge to back up once there is real progress to lose.
+  const since = Date.now() - (data.lastBackupAt || data.createdAt);
+  const snoozed = Date.now() - (data.dismissed.backup ?? 0) < 30 * 86_400_000;
+  if (data.onboarded && !act && !snoozed && since > 30 * 86_400_000 && (done >= 4 || data.games.length >= 5))
+    root.append(
+      banner('shield', 'Back up your progress', 'Everything lives on this device only. An exported backup protects it if the browser clears its data.', [
+        button(
+          'Later',
+          () => {
+            data.dismissed.backup = Date.now();
+            save();
+            rerender();
+          },
+          { kind: 'ghost', size: 'small' },
+        ),
+        h('a', { class: 'btn small', href: '#/settings' }, 'Open settings'),
+      ]),
+    );
+
   const left = h('div', {});
   const right = h('div', { class: 'sticky' });
   root.append(h('div', { class: 'cols' }, left, right));
@@ -68,7 +87,7 @@ export function pathScreen(): HTMLElement {
       h(
         'section',
         { class: 'card feature next-card' },
-        h('div', { class: 'eyebrow' }, isBonus ? `Bonus · ${s.stage}` : `Step ${cur + 1} of ${core.length} · ${s.stage}`),
+        h('div', { class: 'eyebrow' }, isBonus ? `Path complete · bonus challenge ${bonus.indexOf(s) + 1} of ${bonus.length}` : `Step ${cur + 1} of ${core.length} · ${s.stage}`),
         h('h2', {}, s.title),
         h('p', { class: 'next-why' }, s.why),
         h('div', { class: 'next-goal' }, icon('target', 18), h('div', {}, h('span', { class: 'faint small' }, 'Goal'), h('div', {}, s.goal))),
@@ -101,7 +120,7 @@ export function pathScreen(): HTMLElement {
         'section',
         { class: 'card path-card' },
         h('div', { class: 'card-head' }, h('h3', {}, 'Beyond the path'), pill('Bonus', 'accent')),
-        h('p', { class: 'small muted' }, done === core.length ? 'Harder challenges for after the final simul.' : 'Unlocks once the path is complete.'),
+        h('p', { class: 'small muted' }, coreComplete() ? 'Harder challenges for after the final simul. Take them in any order.' : 'These open once the path is complete.'),
         stepList(bonus, cur, core.length),
       ),
     );
@@ -128,7 +147,7 @@ export function pathScreen(): HTMLElement {
               { class: 'rec' },
               h('div', { class: 'row' }, h('strong', { class: 'grow' }, r.area.name), pill(String(r.score.score), r.score.score < 50 ? 'bad' : '')),
               h('div', { class: 'small muted' }, r.reason),
-              h('div', { class: 'rec-actions' }, ...r.area.train.slice(0, 2).map((t) => h('button', { class: 'btn small', type: 'button', onclick: () => void startSession(t.launch) }, t.label))),
+              h('div', { class: 'rec-actions' }, ...trainFor(r.area.id).slice(0, 2).map((t) => h('button', { class: 'btn small', type: 'button', onclick: () => void startSession(t.launch) }, t.label))),
             ),
           ),
         ),

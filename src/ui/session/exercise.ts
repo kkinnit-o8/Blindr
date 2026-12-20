@@ -142,6 +142,7 @@ export async function runExercise(shell: SessionShell, launch: Extract<Launch, {
         if (!sprintSec) question.reset();
       } else if (cmd === 'pause') {
         await shell.pauseSession();
+        await shell.say(full); // ask again: the pause may have been long
         if (!sprintSec) question.reset();
       } else if (cmd === 'slower' || cmd === 'faster') {
         shell.nudgeRate(cmd === 'slower' ? -0.1 : 0.1);
@@ -165,7 +166,7 @@ export async function runExercise(shell: SessionShell, launch: Extract<Launch, {
     timeSum += ms;
     if (ok) res.correct++;
     addEvent(def.area, ok, 1, ok ? undefined : `${def.title}: ${q.prompt} (${q.answerText})`);
-    if (q.fastSec) addEvent('speed', ok && ms <= q.fastSec * 1000, 1);
+    if (q.fastSec && ok) addEvent('speed', ms <= q.fastSec * 1000, 1);
     voice.beep(ok ? 'good' : 'bad');
   };
 
@@ -264,6 +265,8 @@ export async function waitNext(shell: SessionShell): Promise<void> {
       await shell.pause(0);
     } else if (cmd === 'pause') {
       await shell.pauseSession();
+      const back = shell.onResume?.();
+      if (back) await shell.say(back);
     } else if (cmd === 'slower' || cmd === 'faster') {
       shell.nudgeRate(cmd === 'slower' ? -0.1 : 0.1);
       save();

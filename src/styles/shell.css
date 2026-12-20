@@ -341,3 +341,15 @@
     width: 32px;
   }
 }
+
+/* Installed on iOS the status bar text is always white: keep it readable in the light theme. */
+@media (display-mode: standalone) {
+  :root[data-theme='light'] body::before {
+    content: '';
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: var(--safe-top);
+    background: #1d1a14;
+    z-index: 120;
+  }
+}

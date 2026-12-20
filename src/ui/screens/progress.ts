@@ -1,5 +1,5 @@
 // Progress and weaknesses: activity, skill scores, concrete mistakes, and what to train next.
-import { AREAS, areaScores, gameStats, recommendations, weakestThemes } from '../../training/weakness.ts';
+import { AREAS, areaScores, gameStats, recommendations, trainFor, weakestThemes } from '../../training/weakness.ts';
 import { THEME_NAMES } from '../../training/puzzlegen.ts';
 import { themeAccuracy } from '../../training/puzzles.ts';
 import { EXERCISES } from '../../training/exercises.ts';
@@ -87,7 +87,7 @@ export function progressScreen(): HTMLElement {
                 h('div', { class: 'row' }, h('strong', { class: 'grow' }, rec.area.name), pill(String(rec.score.score), rec.score.score < 50 ? 'bad' : '')),
                 h('div', { class: 'small' }, rec.reason),
                 h('div', { class: 'small muted' }, rec.area.tip),
-                h('div', { class: 'rec-actions' }, ...rec.area.train.map((t) => h('button', { class: 'btn small', type: 'button', onclick: () => void startSession(t.launch) }, t.label))),
+                h('div', { class: 'rec-actions' }, ...trainFor(rec.area.id).map((t) => h('button', { class: 'btn small', type: 'button', onclick: () => void startSession(t.launch) }, t.label))),
               ),
             ),
           )

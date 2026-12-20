@@ -3,7 +3,7 @@
 //
 // The game is checkpointed into `data.active` after every half-move, so it survives a reload
 // or the OS killing the app, and can be resumed with `launch.resume`.
-import { PIECE_NAMES, WHITE, pieceColor, pieceType, sameMove, sqName } from '../../chess/board.ts';
+import { BLACK, PIECE_NAMES, WHITE, pieceColor, pieceType, sameMove, sqName } from '../../chess/board.ts';
 import type { Color, Move } from '../../chess/board.ts';
 import { Game } from '../../chess/game.ts';
 import type { GameResult, PlayedMove } from '../../chess/game.ts';
@@ -411,7 +411,8 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
               await shell.say('Not allowed in this step. You can say repeat or moves.');
               continue;
             }
-            const c = cmd.cmd === 'mypieces' ? b.user : cmd.cmd === 'theirpieces' ? opp(b) : null;
+            const named = cmd.color === WHITE || cmd.color === BLACK ? (cmd.color as Color) : null; // "white pieces" / "black pieces"
+            const c = named !== null ? named : cmd.cmd === 'mypieces' ? b.user : cmd.cmd === 'theirpieces' ? opp(b) : null;
             await shell.say(c === null ? positionSentences(pos, b.user) : `${colorName(c)}: ${sidePieces(pos, c)}`);
             continue;
           }

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# One run per branch; a deploy to Pages is never cancelled half-way.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest

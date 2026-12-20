@@ -13,7 +13,7 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 420, height: 860 } });
 await ctx.addInitScript(() => {
   if (!localStorage.getItem('blindr.v1')) {
-    localStorage.setItem('blindr.v1', JSON.stringify({ version: 1, settings: { voiceEnabled: false, handsFree: false, botDelay: false, sounds: false } }));
+    localStorage.setItem('blindr.v1', JSON.stringify({ version: 1, settings: { voiceEnabled: false, handsFree: false, botDelay: false, sounds: false, blunderGuard: false } }));
   }
 });
 const page = await ctx.newPage();

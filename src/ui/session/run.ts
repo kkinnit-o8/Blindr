@@ -4,7 +4,7 @@ import { runExercise } from './exercise.ts';
 import { runPuzzles } from './puzzle.ts';
 import { lastGameRecordId, runGame } from './game.ts';
 import { EXERCISES } from '../../training/exercises.ts';
-import { STEPS, isUnlocked, recordStepAttempt } from '../../training/path.ts';
+import { CORE_STEPS, STEPS, isUnlocked, recordStepAttempt } from '../../training/path.ts';
 import type { Step } from '../../training/path.ts';
 import type { Launch, SessionResult } from '../../training/types.ts';
 import { isAbort, voice } from '../../voice/speech.ts';
@@ -126,7 +126,9 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   };
   const newRecord = launch.type === 'game' && lastGameRecordId() !== prevRecord ? lastGameRecordId() : '';
   const review = newRecord ? (): void => close({ navigateTo: `#/review/${newRecord}` }) : null;
-  const nextStep = passed && step ? STEPS[STEPS.indexOf(step) + 1] : undefined;
+  // Bonus steps open together after the final, so nothing is "unlocked next" there.
+  const isFinal = !!step && !step.bonus && CORE_STEPS[CORE_STEPS.length - 1] === step;
+  const nextStep = passed && step && !step.bonus && !isFinal ? STEPS[STEPS.indexOf(step) + 1] : undefined;
   const goNext =
     nextStep && isUnlocked(nextStep.id)
       ? (): void => {
@@ -156,17 +158,19 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
           passed ? 'pass' : 'fail',
           step.title,
           passed ? (passedNow ? 'Step complete' : 'Goal met again') : 'Not yet',
-          passedNow ? (nextStep ? `Unlocked: ${nextStep.title}` : 'That was the last step. You are ready for a real blindfold simul.') : passed ? 'You already cleared this step; this run met the goal too.' : 'Close. Look at the numbers below and go again when you are ready.',
+          passedNow ? (nextStep ? `Unlocked: ${nextStep.title}` : isFinal ? 'You won a three-board blindfold simul. That was the whole path. Bonus challenges are now open on the home screen.' : 'Bonus challenge cleared.') : passed ? 'You already cleared this step; this run met the goal too.' : 'Close. Look at the numbers below and go again when you are ready.',
         ),
       );
-      if (passedNow) speak.push(nextStep ? `Step complete! Next up: ${nextStep.title}.` : 'You completed the final step. Congratulations!');
+      if (passedNow) speak.push(nextStep ? `Step complete! Next up: ${nextStep.title}.` : isFinal ? 'You completed the final step. Congratulations! You can play a blindfold simul.' : 'Bonus challenge complete. Well played.');
       else if (!passed) speak.push(`${spokenSummary(res)} Not quite there yet.`.trim());
       else speak.push(spokenSummary(res));
+    } else if (res.type === 'puzzles' && res.total === 0) {
+      content.append(hero('check', 'neutral', title, 'Nothing to do here', launch.type === 'puzzles' && launch.source === 'missed' ? 'No missed puzzle is due right now. They come back after 1, 3, 7 and 21 days.' : 'There are no puzzles of this kind at the moment.'));
     } else {
       content.append(hero(res.type === 'exercise' && res.sprint?.isBest ? 'trophy' : 'check', 'pass', title, headline(res)));
       speak.push(spokenSummary(res));
     }
-    content.append(resultStats(res));
+    if (!(res.type === 'puzzles' && res.total === 0)) content.append(resultStats(res));
     if (step) content.append(h('p', { class: 'result-goal' }, h('span', { class: `pill ${passed ? 'good' : ''}` }, passed ? 'Goal met' : 'Goal'), ' ', step.goal));
     if (res.type === 'game' && res.debrief?.length) {
       content.append(h('div', { class: 'card flat result-debrief' }, h('h3', {}, 'Debrief'), h('ul', { class: 'plain' }, ...res.debrief.map((d) => h('li', {}, d)))));

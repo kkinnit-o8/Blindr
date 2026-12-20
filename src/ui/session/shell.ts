@@ -490,7 +490,7 @@ export class SessionShell {
   /** Speak (and show) text. Throws AbortError if the session was closed. */
   async say(text: string | string[], kind: 'app' | 'good' | 'bad' = 'app'): Promise<void> {
     if (this.aborted) throw new AbortError();
-    await this.waitWhilePaused();
+    if (this.paused) await this.waitWhilePaused();
     const parts = Array.isArray(text) ? text : [text];
     const shown = parts.join(' ');
     this.promptEl.textContent = data.settings.showText ? shown : '•••';
@@ -503,7 +503,8 @@ export class SessionShell {
   /** Wait for the next input (voice, typed or button). */
   async input(): Promise<string[]> {
     if (this.aborted) throw new AbortError();
-    await this.waitWhilePaused();
+    // Sessions may call input() right before say(): the waiter must be registered without a tick in between.
+    if (this.paused) await this.waitWhilePaused();
     const alts = await voice.waitInput();
     if (this.aborted) throw new AbortError();
     this.heardEl.textContent = `You: ${alts[0]}`;
@@ -513,11 +514,21 @@ export class SessionShell {
 
   // ---------- answer pads ----------
 
+  private lastTap = 0;
+
+  /** A pad answer. A double tap must not also answer the next question. */
+  private tap(text: string): void {
+    const now = Date.now();
+    if (now - this.lastTap < 320) return;
+    this.lastTap = now;
+    voice.submit(text);
+  }
+
   setPad(kind: PadKind): void {
     this.padKind = kind;
     clear(this.padEl);
     this.padEl.className = `sess-pad pad-${kind ?? 'none'}`;
-    const send = (t: string) => () => voice.submit(t);
+    const send = (t: string) => () => this.tap(t);
     const btn = (label: string | Node, text: string, cls = ''): HTMLElement => h('button', { type: 'button', class: `pad-btn ${cls}`, onclick: send(text) }, label);
     switch (kind) {
       case 'color':
@@ -572,7 +583,7 @@ export class SessionShell {
           type: 'button',
           class: 'pad-btn',
           onclick: () => {
-            if (file) voice.submit(file + r);
+            if (file) this.tap(file + r);
             else this.heardEl.textContent = 'Pick the file (a to h) first, then the rank.';
           },
         },
@@ -580,7 +591,7 @@ export class SessionShell {
       ),
     );
     const wrap = h('div', { class: 'pad-col' }, h('div', { class: 'pad-grid eight', role: 'group', 'aria-label': 'File' }, ...fileBtns), h('div', { class: 'pad-grid eight', role: 'group', 'aria-label': 'Rank' }, ...rankBtns));
-    if (withNone) wrap.append(h('button', { type: 'button', class: 'pad-btn wide', onclick: () => voice.submit('none') }, 'None / captured'));
+    if (withNone) wrap.append(h('button', { type: 'button', class: 'pad-btn wide', onclick: () => this.tap('none') }, 'None / captured'));
     return wrap;
   }
 
@@ -599,7 +610,7 @@ export class SessionShell {
         },
         c === 'white' ? 'White' : 'Black',
       );
-    const colorRow = h('div', { class: 'pad-grid three' }, mk('white'), mk('black'), h('button', { type: 'button', class: 'pad-btn', onclick: () => voice.submit('empty') }, 'Empty'));
+    const colorRow = h('div', { class: 'pad-grid three' }, mk('white'), mk('black'), h('button', { type: 'button', class: 'pad-btn', onclick: () => this.tap('empty') }, 'Empty'));
     const pieceRow = h('div', { class: 'pad-grid six' });
     const white = this.pieceColorSel === 'white';
     for (const [type, name] of [
@@ -610,7 +621,7 @@ export class SessionShell {
       [KNIGHT, 'knight'],
       [PAWN, 'pawn'],
     ] as [number, string][])
-      pieceRow.append(h('button', { type: 'button', class: 'pad-btn piece', title: name, 'aria-label': `${this.pieceColorSel} ${name}`, onclick: () => voice.submit(`${this.pieceColorSel} ${name}`) }, pieceIcon(type, white, 30)));
+      pieceRow.append(h('button', { type: 'button', class: 'pad-btn piece', title: name, 'aria-label': `${this.pieceColorSel} ${name}`, onclick: () => this.tap(`${this.pieceColorSel} ${name}`) }, pieceIcon(type, white, 30)));
     return h('div', { class: 'pad-col' }, colorRow, pieceRow);
   }
 

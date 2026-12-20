@@ -1,7 +1,7 @@
 // Blindfold puzzles: the position (or the game's moves) is read aloud; say the best move.
 // Four sources: bank positions, bank games, bank puzzles you missed before (retry queue),
 // and mistakes from your own games.
-import { Position, moveToUci, pieceColor, pieceType, sqName } from '../../chess/board.ts';
+import { BLACK, Position, WHITE, moveToUci, pieceColor, pieceType, sqName } from '../../chess/board.ts';
 import type { Color, Move } from '../../chess/board.ts';
 import { Game } from '../../chess/game.ts';
 import { THEME_HINTS, judgePuzzleMove } from '../../training/puzzlegen.ts';
@@ -102,7 +102,7 @@ export async function runPuzzles(shell: SessionShell, launch: Extract<Launch, { 
     { label: 'Repeat', cmd: 'repeat' },
     { label: 'Hint', cmd: 'hint' },
     { label: 'Solution', cmd: 'solution' },
-    { label: 'Peek 👁', cmd: 'peek', title: 'Look at the board (counts as not solved)' },
+    { label: 'Peek', cmd: 'peek', title: 'Look at the board (counts as not solved)' },
     { label: 'Help', cmd: 'help' },
   ]);
   await shell.say(OPENING[launch.source]);
@@ -178,7 +178,8 @@ export async function runPuzzles(shell: SessionShell, launch: Extract<Launch, { 
           }
           if (cmd.cmd === 'position' || cmd.cmd === 'mypieces' || cmd.cmd === 'theirpieces') {
             if (game) assisted = true;
-            const c = cmd.cmd === 'position' ? null : cmd.cmd === 'mypieces' ? me : them;
+            const named = cmd.cmd !== 'position' && (cmd.color === WHITE || cmd.color === BLACK) ? (cmd.color as Color) : null;
+            const c = cmd.cmd === 'position' ? null : named !== null ? named : cmd.cmd === 'mypieces' ? me : them;
             await shell.say(c === null ? positionSentences(pos, me) : `${colorName(c)}: ${sidePieces(pos, c)}`);
             continue;
           }
@@ -221,6 +222,8 @@ export async function runPuzzles(shell: SessionShell, launch: Extract<Launch, { 
             const t = performance.now();
             await shell.pauseSession();
             pausedMs += performance.now() - t;
+            const back = shell.onResume?.();
+            if (back) await shell.say(back);
             continue;
           }
           if (cmd.cmd === 'resume') continue;

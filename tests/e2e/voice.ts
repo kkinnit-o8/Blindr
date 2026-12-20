@@ -88,7 +88,7 @@ page.on('pageerror', (e: Error) => errors.push(e.message));
 page.on('console', (m: { type(): string; text(): string }) => m.type() === 'error' && errors.push(m.text()));
 await page.goto(URL + '#/practice');
 await page.waitForSelector('text=Start game');
-await page.selectOption('.form-grid label:has-text("Opponents") select', 'b400');
+await page.selectOption('#practice-level', 'b400');
 await page.click('text=Start game');
 await page.waitForSelector('.session');
 

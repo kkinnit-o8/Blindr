@@ -2,20 +2,22 @@
 // modules fit together, so screens stay about layout.
 import { data } from '../store.ts';
 import type { AreaId } from '../store.ts';
-import { STEPS } from '../training/path.ts';
+import { CORE_STEPS, STEPS } from '../training/path.ts';
 import type { Step } from '../training/path.ts';
 import { EXERCISE_ORDER } from '../training/exercises.ts';
 import type { ExerciseId } from '../training/exercises.ts';
-import { areaScores } from '../training/weakness.ts';
-import { BANK } from '../training/puzzles.ts';
-import { describeActive, discardActive } from './session/gamestate.ts';
+import { areaScores, areaTrend, readiness } from '../training/weakness.ts';
+import { BANK, themeAvailability } from '../training/puzzles.ts';
+import { missedCount } from '../training/missed.ts';
+import { mistakeCount } from '../training/mistakes.ts';
+import { describeActive, discardActive, restoreActive } from './session/gamestate.ts';
 
 export function coreSteps(): Step[] {
-  return STEPS.filter((s) => !(s as Step & { bonus?: boolean }).bonus);
+  return CORE_STEPS;
 }
 
 export function bonusSteps(): Step[] {
-  return STEPS.filter((s) => (s as Step & { bonus?: boolean }).bonus);
+  return STEPS.filter((s) => s.bonus);
 }
 
 export interface Readiness {
@@ -27,30 +29,18 @@ export interface Readiness {
 }
 
 export function readinessInfo(): Readiness {
-  const scores = areaScores();
-  const measured = scores.filter((s) => s.measured);
-  const core = coreSteps();
-  const done = core.filter((s) => data.path[s.id]?.completedAt).length;
-  const pathPart = core.length ? done / core.length : 0;
-  const skillPart = measured.length ? measured.reduce((a, s) => a + s.score, 0) / measured.length / 100 : 0;
-  // The path is the backbone; measured skills refine it once there is data.
-  const score = measured.length ? Math.round(100 * (0.6 * pathPart + 0.4 * skillPart * Math.min(1, measured.length / 5))) : Math.round(100 * 0.6 * pathPart);
-  return { score, measured: measured.length, areas: scores.length };
+  const r = readiness();
+  return { score: r.score, measured: r.measured, areas: areaScores().length };
 }
 
-/** Weekly scores for one area, oldest first (empty when there is not enough history). */
-export function trendOf(_id: AreaId, _weeks = 8): number[] {
-  return [];
+/** Weekly scores for one area, oldest first, without the weeks that had no activity. */
+export function trendOf(id: AreaId, weeks = 8): number[] {
+  return areaTrend(id, weeks).filter((v) => Number.isFinite(v));
 }
 
 /** How many bank puzzles exist per theme for a source. */
-export function themeCounts(source: 'position' | 'game'): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const p of BANK) {
-    if (p.kind !== source) continue;
-    for (const t of p.themes) out[t] = (out[t] ?? 0) + 1;
-  }
-  return out;
+export function themeCounts(source: 'position' | 'game'): Record<string, { count: number; levels: number[] }> {
+  return themeAvailability(source);
 }
 
 export function levelCounts(source: 'position' | 'game'): Record<number, number> {
@@ -60,18 +50,11 @@ export function levelCounts(source: 'position' | 'game'): Record<number, number>
 }
 
 export function missedInfo(): { due: number; total: number } {
-  const now = Date.now();
-  const all = Object.values(data.missed);
-  return { due: all.filter((m) => m.due <= now).length, total: all.length };
+  return missedCount();
 }
 
 export function mistakesOpen(): number {
-  let n = 0;
-  for (const g of data.games)
-    g.boards.forEach((b, bi) => {
-      for (const a of b.analysis) if (a.kind === 'blunder' && !data.mistakesDone[`${g.id}:${bi}:${a.ply}`]) n++;
-    });
-  return n;
+  return mistakeCount();
 }
 
 export function drillOrder(): ExerciseId[] {
@@ -86,9 +69,9 @@ export interface ActiveInfo {
 /** The checkpointed game or simul that can be resumed, if any. */
 export function activeInfo(): ActiveInfo | null {
   const a = data.active;
-  if (!a || !a.boards.length || a.boards.every((b) => b.done)) return null;
+  if (!a) return null;
   try {
-    return describeActive(a);
+    return restoreActive(a) ? describeActive(a) : null;
   } catch {
     return null;
   }

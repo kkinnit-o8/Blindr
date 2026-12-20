@@ -2,7 +2,6 @@
 import { BOT_LEVELS } from '../../chess/bot.ts';
 import { EXERCISES } from '../../training/exercises.ts';
 import { GAME_LEVELS, POSITION_LEVELS, THEME_NAMES } from '../../training/puzzlegen.ts';
-import { BANK } from '../../training/puzzles.ts';
 import { weakestThemes } from '../../training/weakness.ts';
 import type { Launch } from '../../training/types.ts';
 import { data, save } from '../../store.ts';
@@ -13,7 +12,7 @@ import { startSession } from '../session/run.ts';
 import { icon } from '../icons.ts';
 import type { IconName } from '../icons.ts';
 import { pill, segmented, switchInput } from '../kit.ts';
-import { drillOrder, levelCounts, missedInfo, mistakesOpen } from '../model.ts';
+import { drillOrder, levelCounts, missedInfo, mistakesOpen, themeCounts } from '../model.ts';
 
 const THEME_ORDER = ['fork', 'pin', 'skewer', 'hanging', 'discovered', 'mate1', 'mate2', 'back-rank', 'promotion'];
 
@@ -105,7 +104,8 @@ export function practiceScreen(): HTMLElement {
   for (const id of drillOrder()) {
     const def = EXERCISES[id];
     if (!def) continue;
-    let level = Math.min(3, Math.max(1, prefs.drillLevel[id] ?? 1));
+    const maxLevel = Math.min(3, Math.max(1, def.levels ?? 3));
+    let level = Math.min(maxLevel, Math.max(1, prefs.drillLevel[id] ?? 1));
     const best = h('span', { class: 'small faint drill-best' });
     const showBest = (): void => {
       const b = data.sprints[`${id}:${level}`];
@@ -123,11 +123,7 @@ export function practiceScreen(): HTMLElement {
           { class: 'drill-controls' },
           segmented(
             `${def.title} difficulty`,
-            [
-              { value: '1', label: 'Easy' },
-              { value: '2', label: 'Medium' },
-              { value: '3', label: 'Hard' },
-            ],
+            (maxLevel === 2 ? ['Easy', 'Hard'] : ['Easy', 'Medium', 'Hard']).slice(0, maxLevel).map((label, i) => ({ value: String(i + 1), label })),
             String(level),
             (v) => {
               level = Number(v);
@@ -155,16 +151,12 @@ export function practiceScreen(): HTMLElement {
   const gameTiles = h('div', { class: 'tiles' });
   for (const [lvl, cfg] of Object.entries(GAME_LEVELS)) gameTiles.append(tile(`Game ${lvl}`, `${cfg.label} · ${gameCounts[Number(lvl)] ?? 0} puzzles`, () => ({ type: 'puzzles', source: 'game', levels: [Number(lvl)], count: Math.min(count(), 10) })));
 
-  const themeLevels = (t: string): number[] => (t.startsWith('mate') || t === 'back-rank' ? [2, 3, 4] : [3, 4, 5]);
-  const available = (t: string): number => {
-    const lv = themeLevels(t);
-    return BANK.filter((p) => p.kind === 'position' && lv.includes(p.level) && p.themes.includes(t)).length;
-  };
+  const themes = themeCounts('position');
   const themeTiles = h('div', { class: 'tiles' });
   for (const t of THEME_ORDER) {
-    const n = available(t);
-    if (n < 3) continue; // a tile that cannot fill a session would be a lie
-    themeTiles.append(tile(THEME_NAMES[t] ?? t, `${n} puzzles`, () => ({ type: 'puzzles', source: 'position', levels: themeLevels(t), count: count(), themes: [t] })));
+    const info = themes[t];
+    if (!info || info.count < 3) continue; // a tile that cannot fill a session would be a lie
+    themeTiles.append(tile(THEME_NAMES[t] ?? t, `${info.count} puzzles`, () => ({ type: 'puzzles', source: 'position', levels: info.levels, count: count(), themes: [t] })));
   }
 
   const missed = missedInfo();
