@@ -129,16 +129,17 @@ export function pickPuzzles(cfg: PuzzleSetConfig, rng: Rng = defaultRng): Puzzle
 /**
  * Generate a fresh puzzle on the device without freezing the UI.
  *
- * Work is cut into short slices: the event loop gets a turn at least every ~16 ms of work, and
- * the node budget of a single search starts small and is halved whenever one try takes longer
- * than 40 ms, so even a slow phone never blocks for more than a few dozen milliseconds.
+ * Work is cut into short slices: the event loop gets a turn at least every ~16 ms of work. One
+ * try (a random position, or one move of a bot game) is capped by a small node budget - about
+ * 25 ms on a laptop instead of the 600 to 1600 ms an uncapped try could take - and the budget is
+ * halved whenever a try still takes longer than 40 ms, so a slow phone adapts within a few tries.
  * With `theme`, only a puzzle carrying that theme is returned.
  */
 export async function generatePuzzle(source: 'position' | 'game', level: number, budgetMs = 6000, theme?: string): Promise<Puzzle | null> {
   if (theme && !canGenerateTheme(source, theme)) return null;
   const start = performance.now();
   let sliceStart = start;
-  let maxNodes = 50_000;
+  let maxNodes = 10_000;
   let game: Generator<void, Puzzle | null, void> | null = null;
   for (;;) {
     const t0 = performance.now();
@@ -146,7 +147,7 @@ export async function generatePuzzle(source: 'position' | 'game', level: number,
     let found: Puzzle | null = null;
     if (source === 'position') found = tryPositionPuzzle(level, defaultRng, { maxNodes, theme });
     else {
-      game ??= gamePuzzleSteps(level, defaultRng, { maxNodes, theme });
+      game ??= gamePuzzleSteps(level, defaultRng, { maxNodes, theme, fastBots: true });
       const r = game.next();
       if (r.done) {
         found = r.value;
@@ -155,8 +156,8 @@ export async function generatePuzzle(source: 'position' | 'game', level: number,
     }
     if (found) return found;
     const now = performance.now();
-    if (now - t0 > 40 && maxNodes > 12_000) {
-      maxNodes = Math.max(12_000, maxNodes >> 1);
+    if (now - t0 > 40 && maxNodes > 2_500) {
+      maxNodes = Math.max(2_500, maxNodes >> 1);
       game = null; // restart with the smaller budget
     }
     if (now - sliceStart >= 16) {

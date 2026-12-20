@@ -378,6 +378,8 @@ export interface GenOptions {
   maxNodes?: number;
   /** Only return a puzzle that carries this theme. */
   theme?: string;
+  /** Game puzzles: let only the one-ply bots play, whose moves take a few ms (the ~1000 bot can take 150 ms a move). */
+  fastBots?: boolean;
 }
 
 const MATE_THEMES = new Set(['mate1', 'mate2', 'back-rank']);
@@ -491,7 +493,7 @@ export function* gamePuzzleSteps(level: number, rng: Rng, opts: GenOptions = {})
   const cfg = GAME_LEVELS[level];
   if (!cfg) return null;
   const g = new Game();
-  const lv = [botLevel('b600'), botLevel('b800'), botLevel('b1000')];
+  const lv = opts.fastBots ? [botLevel('b600'), botLevel('b600'), botLevel('b400')] : [botLevel('b600'), botLevel('b800'), botLevel('b1000')];
   const white = pick(lv, rng);
   const black = pick(lv, rng);
   while (g.ply < cfg.plies[1] && !g.result) {
