@@ -45,7 +45,9 @@ export default defineConfig({
       workbox: {
         // Everything the app needs offline. Launch screens and store screenshots are fetched on demand.
         globPatterns: ['**/*.{js,css,html,woff2}', 'icons/*.{png,svg}'],
-        globIgnores: ['splash/**', 'screenshots/**'],
+        globIgnores: ['splash/**', 'screenshots/**', 'sw-takeover.js'],
+        // Lets installs of the first version move to this one without a manual restart.
+        importScripts: ['sw-takeover.js'],
         // A single-page app with hash routes: only index.html is ever navigated to.
         navigateFallback: null,
         ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^source$/],
