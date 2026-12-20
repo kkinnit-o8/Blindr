@@ -35,11 +35,13 @@ function describeLine(fen: string, uciLine: string[]): string {
 
 export async function runPuzzles(shell: SessionShell, launch: Extract<Launch, { type: 'puzzles' }>): Promise<PuzzleResult> {
   const res: PuzzleResult = { type: 'puzzles', total: 0, solved: 0 };
-  let puzzles = pickPuzzles(launch);
+  // TODO(sources): 'mistakes' and 'missed' are not implemented yet; they fall back to bank puzzles.
+  const bankSource: 'position' | 'game' = launch.source === 'game' ? 'game' : 'position';
+  let puzzles = pickPuzzles({ ...launch, source: bankSource });
   if (puzzles.length < launch.count) {
     shell.note('Generating more puzzles…');
     while (puzzles.length < launch.count) {
-      const p = await generatePuzzle(launch.source, launch.levels[puzzles.length % launch.levels.length]);
+      const p = await generatePuzzle(bankSource, launch.levels[puzzles.length % launch.levels.length]);
       if (!p) break;
       puzzles = [...puzzles, p];
     }

@@ -3,9 +3,17 @@ import type { ExerciseId } from './exercises.ts';
 export type Strictness = 'free' | 'nopeek' | 'pure';
 
 export type Launch =
-  | { type: 'exercise'; exercise: ExerciseId; rounds: number; level: number }
-  | { type: 'puzzles'; source: 'position' | 'game'; levels: number[]; count: number; themes?: string[] }
-  | { type: 'game'; boards: number; level: string; color: 'white' | 'black' | 'random' | 'alternate'; strict: Strictness };
+  /** `sprintSec`: timed sprint (answer as many as you can) instead of a fixed number of rounds. */
+  | { type: 'exercise'; exercise: ExerciseId; rounds: number; level: number; sprintSec?: number }
+  /**
+   * `source`: 'position' / 'game' come from the puzzle bank; 'mistakes' are built from the user's own
+   * game blunders; 'missed' are bank puzzles the user failed that are due for a retry.
+   */
+  | { type: 'puzzles'; source: PuzzleSource; levels: number[]; count: number; themes?: string[] }
+  /** `resume`: continue the checkpointed game in `data.active` instead of starting a new one. */
+  | { type: 'game'; boards: number; level: string; color: 'white' | 'black' | 'random' | 'alternate'; strict: Strictness; resume?: boolean };
+
+export type PuzzleSource = 'position' | 'game' | 'mistakes' | 'missed';
 
 export interface ExerciseResult {
   type: 'exercise';
@@ -13,6 +21,8 @@ export interface ExerciseResult {
   total: number;
   correct: number;
   avgMs: number;
+  /** Set for timed sprints: `best` is the previous personal best (correct answers). */
+  sprint?: { seconds: number; best: number; isBest: boolean };
 }
 
 export interface PuzzleResult {

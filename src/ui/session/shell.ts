@@ -399,4 +399,40 @@ export class SessionShell {
     await sleep(ms);
     if (this.aborted) throw new AbortError();
   }
+
+  // ----- contract for session code (implemented by the shell UI) -----
+
+  /** True while the user has paused the session (pause button, "pause" command, or the app went to the background). */
+  paused = false;
+
+  /** Show or hide a "thinking" indicator while the engine works. */
+  setBusy(_busy: boolean): void {}
+
+  /** Simul overview: one entry per board, shown as a compact strip. `active` marks the board to move. */
+  setBoardStrip(_boards: BoardStatus[]): void {}
+
+  /**
+   * Called by the shell when the session should recap after a pause or after returning from the
+   * background ("Welcome back. Board 2: Knight f6. Your move."). Sessions set this.
+   */
+  onResume: (() => string | string[] | null) | null = null;
+
+  /** Speak-rate change requested by voice ("slower" / "faster"). Returns the new rate. */
+  nudgeRate(delta: number): number {
+    data.settings.rate = Math.round(Math.min(1.6, Math.max(0.6, data.settings.rate + delta)) * 100) / 100;
+    return data.settings.rate;
+  }
+
+  /** Enter the paused state: stops listening and waits until the user resumes. Resolves when resumed. */
+  async waitWhilePaused(): Promise<void> {}
+
+  /** Pause now (from a voice command). The shell shows the paused overlay and resolves when the user resumes. */
+  async pauseSession(): Promise<void> {}
+}
+
+export interface BoardStatus {
+  n: number;
+  /** e.g. "move 12" */
+  label: string;
+  state: 'active' | 'waiting' | 'win' | 'loss' | 'draw';
 }

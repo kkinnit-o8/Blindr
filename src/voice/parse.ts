@@ -465,7 +465,12 @@ export type CommandName =
   | 'yes'
   | 'no'
   | 'mypieces'
-  | 'theirpieces';
+  | 'theirpieces'
+  | 'pause'
+  | 'resume'
+  | 'slower'
+  | 'faster'
+  | 'lastmoves';
 
 export interface Command {
   cmd: CommandName;
@@ -479,6 +484,11 @@ const has = (n: string, re: RegExp): boolean => re.test(n);
 export function parseCommand(text: string): Command | null {
   const n = normalize(text);
   if (!n) return null;
+  if (has(n, /^(pause|hold on|wait|one moment|just a moment|give me a (second|minute))( please)?$/)) return { cmd: 'pause' };
+  if (has(n, /^(resume|unpause|i'm back|im back|i am back|carry on|let's continue|lets continue)( please)?$/)) return { cmd: 'resume' };
+  if (has(n, /^(speak |talk |go )?(slower|more slowly|slow down)( please)?$/)) return { cmd: 'slower' };
+  if (has(n, /^(speak |talk |go )?(faster|quicker|more quickly|speed up)( please)?$/)) return { cmd: 'faster' };
+  if (has(n, /^(the )?(last|recent|previous) (two |few |2 )?moves( please)?$/)) return { cmd: 'lastmoves' };
   if (parseSquares(n).length === 0 && has(n, /\b(repeat|again|pardon|what did you say|what was (that|the move)|last move)\b/)) return { cmd: 'repeat' };
   if (has(n, /^(read |list |say )?(the )?(moves|move list|game|game score|score sheet|notation)( please)?$/) || has(n, /^(read|list) (all )?(the )?moves/)) return { cmd: 'moves' };
   if (has(n, /\bwhere\b|\bwheres\b/)) {
