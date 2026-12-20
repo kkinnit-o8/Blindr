@@ -42,6 +42,8 @@ export interface GameSessionResult {
   peeks: number;
   assists: number;
   aborted: boolean;
+  /** Spoken end-of-session summary: the result plus one or two key mistakes. */
+  debrief?: string[];
 }
 
 export type SessionResult = ExerciseResult | PuzzleResult | GameSessionResult;

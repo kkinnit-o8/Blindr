@@ -63,6 +63,10 @@ export interface ExerciseDef {
   description: string;
   area: AreaId;
   questionsPerRound: number;
+  /** Default number of rounds for a practice session. */
+  rounds: number;
+  /** True for quick single-question drills that work as a timed sprint. */
+  sprintable: boolean;
   makeRound(rng: Rng, level: number): Round;
 }
 
@@ -110,6 +114,8 @@ const colors: ExerciseDef = {
   description: 'Hear a square, say "light" or "dark". The foundation of seeing the board in your head: diagonals, bishops and checks all build on it.',
   area: 'geometry',
   questionsPerRound: 1,
+  rounds: 20,
+  sprintable: true,
   makeRound(rng) {
     const s = randomSquare(rng);
     const light = isLightSquare(s);
@@ -144,6 +150,8 @@ const diagonals: ExerciseDef = {
   description: 'Two squares are named: are they on the same diagonal? This is how you "see" bishop and queen lines without a board.',
   area: 'geometry',
   questionsPerRound: 1,
+  rounds: 20,
+  sprintable: true,
   makeRound(rng) {
     let a = randomSquare(rng);
     let b: number;
@@ -208,6 +216,8 @@ const knight: ExerciseDef = {
   description: 'How many moves does a knight need from one square to another? Blindfold players lose track of knights more than any other piece; this fixes that.',
   area: 'knight',
   questionsPerRound: 1,
+  rounds: 12,
+  sprintable: true,
   makeRound(rng, level) {
     const maxD = level >= 2 ? 4 : 3;
     let a: number, b: number, path: number[];
@@ -261,6 +271,8 @@ const check: ExerciseDef = {
   description: 'A small position is read aloud. Is the black king in check? Trains you to trace lines and knight jumps, and to notice blockers.',
   area: 'checks',
   questionsPerRound: 1,
+  rounds: 12,
+  sprintable: false,
   makeRound(rng, level) {
     const want = rng() < 0.5;
     for (let tries = 0; tries < 500; tries++) {
@@ -357,6 +369,8 @@ const memory: ExerciseDef = {
   description: 'A position is read once. Then answer questions about it: what stands where, where a piece is, how many there are. No repeats of the position.',
   area: 'memory',
   questionsPerRound: 3,
+  rounds: 5,
+  sprintable: false,
   makeRound(rng, level) {
     const n = level >= 3 ? randInt(8, 11, rng) : level >= 2 ? randInt(6, 8, rng) : randInt(4, 6, rng);
     for (let tries = 0; tries < 100; tries++) {
@@ -470,6 +484,8 @@ const tracking: ExerciseDef = {
   description: 'The moves of a game are read from the start. Keep the board in your head, then answer questions about the final position. This is exactly what you do in a blindfold game.',
   area: 'tracking',
   questionsPerRound: 3,
+  rounds: 4,
+  sprintable: false,
   makeRound(rng, level) {
     const plies = level >= 3 ? randInt(26, 36, rng) : level >= 2 ? randInt(16, 24, rng) : randInt(10, 14, rng);
     const g = randomGame(plies, rng);
@@ -490,6 +506,8 @@ const twoboard: ExerciseDef = {
   description: 'Two games are read alternately, board 1 then board 2, like a simul. Keep both positions apart in your head, then answer questions about each.',
   area: 'multiboard',
   questionsPerRound: 4,
+  rounds: 3,
+  sprintable: false,
   makeRound(rng, level) {
     const plies = level >= 2 ? randInt(14, 20, rng) : randInt(8, 12, rng);
     const g1 = randomGame(plies, rng);
