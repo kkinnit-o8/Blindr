@@ -6,7 +6,7 @@ import { judgePuzzleMove, tryPositionPuzzle } from '../src/training/puzzlegen.ts
 import type { Puzzle } from '../src/training/puzzlegen.ts';
 import { EXERCISES, checkAnswer } from '../src/training/exercises.ts';
 import type { Expected } from '../src/training/exercises.ts';
-import { STEPS } from '../src/training/path.ts';
+import { CORE_STEPS, STEPS } from '../src/training/path.ts';
 import { mulberry32 } from '../src/util/rng.ts';
 
 const puzzles = bank as Puzzle[];
@@ -75,15 +75,15 @@ describe('drills', () => {
 });
 
 describe('path', () => {
-  it('ends with the 3-board simul and has unique ids', () => {
+  it('core path ends with the 3-board simul and has unique ids', () => {
     expect(new Set(STEPS.map((s) => s.id)).size).toBe(STEPS.length);
-    const last = STEPS[STEPS.length - 1];
+    const last = CORE_STEPS[CORE_STEPS.length - 1];
     expect(last.launch).toMatchObject({ type: 'game', boards: 3, level: 'b600', strict: 'pure' });
-    const boards = STEPS.filter((s) => s.launch.type === 'game').map((s) => (s.launch as { boards: number }).boards);
+    const boards = CORE_STEPS.filter((s) => s.launch.type === 'game').map((s) => (s.launch as { boards: number }).boards);
     expect(boards).toEqual([1, 1, 2, 3, 3]);
   });
   it('judges results', () => {
-    const final = STEPS[STEPS.length - 1];
+    const final = CORE_STEPS[CORE_STEPS.length - 1];
     const win = { type: 'game' as const, boards: [{ result: 'win' as const }, { result: 'win' as const }, { result: 'win' as const }], points: 3, peeks: 0, assists: 0, aborted: false };
     expect(final.pass(win)).toBe(true);
     expect(final.pass({ ...win, boards: [...win.boards.slice(0, 2), { result: 'draw' as const }], points: 2.5 })).toBe(false);

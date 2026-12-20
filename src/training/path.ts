@@ -1,4 +1,6 @@
 // The step-by-step path. Each step unlocks the next once its goal is met in one session.
+// After the final there are bonus challenges (`bonus: true`); they all open once the 17 core
+// steps are done and can be played in any order.
 import { data, save } from '../store.ts';
 import type { Launch, SessionResult } from './types.ts';
 
@@ -10,24 +12,33 @@ export interface Step {
   goal: string;
   launch: Launch;
   pass(r: SessionResult): boolean;
+  /** A challenge beyond the final goal. Not part of the core path. */
+  bonus?: boolean;
 }
 
 const pct = (a: number, b: number): number => (b ? Math.round((a / b) * 100) : 0);
 
+/** Drill goal: the whole set finished, accuracy at least `minAcc` percent (exact, not rounded), and fast enough. A timed sprint never counts. */
 function exerciseGoal(minAcc: number, maxAvgSec?: number) {
-  return (r: SessionResult): boolean => r.type === 'exercise' && r.complete && pct(r.correct, r.total) >= minAcc && (maxAvgSec === undefined || r.avgMs <= maxAvgSec * 1000);
+  return (r: SessionResult): boolean =>
+    r.type === 'exercise' && !r.sprint && r.complete && r.total > 0 && r.correct * 100 >= minAcc * r.total && (maxAvgSec === undefined || r.avgMs <= maxAvgSec * 1000);
 }
 
 function puzzleGoal(minSolved: number) {
   return (r: SessionResult): boolean => r.type === 'puzzles' && r.solved >= minSolved;
 }
 
-function winAll() {
-  return (r: SessionResult): boolean => r.type === 'game' && !r.aborted && r.boards.length > 0 && r.boards.every((b) => b.result === 'win');
+/** Game goals: finished (not stopped), without a single peek, and for `pure` steps without asking for help. */
+function fair(r: SessionResult, pure: boolean): r is Extract<SessionResult, { type: 'game' }> {
+  return r.type === 'game' && !r.aborted && r.boards.length > 0 && r.peeks === 0 && (!pure || r.assists === 0);
 }
 
-function minPoints(p: number) {
-  return (r: SessionResult): boolean => r.type === 'game' && !r.aborted && r.points >= p;
+function winAll(boards: number, pure = false) {
+  return (r: SessionResult): boolean => fair(r, pure) && r.boards.length >= boards && r.boards.every((b) => b.result === 'win');
+}
+
+function minPoints(p: number, boards: number) {
+  return (r: SessionResult): boolean => fair(r, false) && r.boards.length >= boards && r.points >= p;
 }
 
 export const STEPS: Step[] = [
@@ -110,7 +121,7 @@ export const STEPS: Step[] = [
     why: 'Your first full game without sight, against a ~400 opponent. The announcer reads their moves; you say yours.',
     goal: 'Win one game. No peeking at the board.',
     launch: { type: 'game', boards: 1, level: 'b400', color: 'white', strict: 'nopeek' },
-    pass: winAll(),
+    pass: winAll(1),
   },
   {
     id: 'gamepuzzles1',
@@ -128,7 +139,7 @@ export const STEPS: Step[] = [
     why: 'The opponent strength of your final goal, one board at a time.',
     goal: 'Win one game against ~600. No peeking.',
     launch: { type: 'game', boards: 1, level: 'b600', color: 'white', strict: 'nopeek' },
-    pass: winAll(),
+    pass: winAll(1),
   },
   {
     id: 'tactics2',
@@ -155,7 +166,7 @@ export const STEPS: Step[] = [
     why: 'Your first simul: two opponents (~600), you play White on both. The announcer goes board to board.',
     goal: 'Win both games. No peeking.',
     launch: { type: 'game', boards: 2, level: 'b600', color: 'white', strict: 'nopeek' },
-    pass: winAll(),
+    pass: winAll(2),
   },
   {
     id: 'gamepuzzles2',
@@ -173,7 +184,7 @@ export const STEPS: Step[] = [
     why: 'Three opponents (~600). Get used to the rhythm of three boards before the final.',
     goal: 'Score at least 2 points out of 3. No peeking.',
     launch: { type: 'game', boards: 3, level: 'b600', color: 'white', strict: 'nopeek' },
-    pass: minPoints(2),
+    pass: minPoints(2, 3),
   },
   {
     id: 'final',
@@ -182,9 +193,53 @@ export const STEPS: Step[] = [
     why: 'Three ~600 opponents, all blindfold, tournament style: no peeking and no asking where pieces are. Only "repeat" and the move list are allowed.',
     goal: 'Win all three games.',
     launch: { type: 'game', boards: 3, level: 'b600', color: 'white', strict: 'pure' },
-    pass: winAll(),
+    pass: winAll(3, true),
+  },
+  // ----- bonus challenges -----
+  {
+    id: 'bonus-black',
+    bonus: true,
+    stage: 'Beyond the goal',
+    title: 'Win as Black',
+    why: 'With Black you react instead of leading, and the board is mirrored in your head. One game against ~600.',
+    goal: 'Win one game as Black. No peeking.',
+    launch: { type: 'game', boards: 1, level: 'b600', color: 'black', strict: 'nopeek' },
+    pass: winAll(1),
+  },
+  {
+    id: 'bonus-alternate',
+    bonus: true,
+    stage: 'Beyond the goal',
+    title: '3 boards, alternating colours',
+    why: 'White on boards 1 and 3, Black on board 2: now the boards differ in more than their moves. Opponents are ~600.',
+    goal: 'Score at least 2 points out of 3. No peeking.',
+    launch: { type: 'game', boards: 3, level: 'b600', color: 'alternate', strict: 'nopeek' },
+    pass: minPoints(2, 3),
+  },
+  {
+    id: 'bonus-800',
+    bonus: true,
+    stage: 'Beyond the goal',
+    title: '3-board simul vs ~800',
+    why: 'Stronger opponents punish the loose pieces a 600 lets you get away with.',
+    goal: 'Score at least 2 points out of 3. No peeking.',
+    launch: { type: 'game', boards: 3, level: 'b800', color: 'white', strict: 'nopeek' },
+    pass: minPoints(2, 3),
+  },
+  {
+    id: 'bonus-four',
+    bonus: true,
+    stage: 'Beyond the goal',
+    title: '4-board blindfold simul',
+    why: 'One more board than the goal. Four ~600 opponents, four positions to keep apart.',
+    goal: 'Score at least 3 points out of 4. No peeking.',
+    launch: { type: 'game', boards: 4, level: 'b600', color: 'white', strict: 'nopeek' },
+    pass: minPoints(3, 4),
   },
 ];
+
+/** The 17 steps up to and including the final. */
+export const CORE_STEPS: Step[] = STEPS.filter((s) => !s.bonus);
 
 export function stepIndex(id: string): number {
   return STEPS.findIndex((s) => s.id === id);
@@ -194,14 +249,26 @@ export function isCompleted(id: string): boolean {
   return !!data.path[id]?.completedAt;
 }
 
-/** The first step that is not completed (or -1 when everything is done). */
+/** True once every core step (up to the final) is done. */
+export function coreComplete(): boolean {
+  return CORE_STEPS.every((s) => isCompleted(s.id));
+}
+
+/** The first step that is not completed, over the full list with bonus steps (-1 when everything is done). */
 export function currentStepIndex(): number {
   return STEPS.findIndex((s) => !isCompleted(s.id));
 }
 
+/**
+ * Core steps open one at a time: everything up to the first unfinished one.
+ * Bonus steps all open together once the core path is complete. Unknown ids are locked.
+ */
 export function isUnlocked(id: string): boolean {
   const i = stepIndex(id);
-  const cur = currentStepIndex();
+  if (i < 0) return false;
+  if (isCompleted(id)) return true;
+  if (STEPS[i].bonus) return coreComplete();
+  const cur = STEPS.findIndex((s) => !s.bonus && !isCompleted(s.id));
   return cur === -1 || i <= cur;
 }
 
@@ -212,21 +279,20 @@ export function describeResult(r: SessionResult): string {
   return `${r.points}/${r.boards.length} points (${res})${r.peeks ? `, ${r.peeks} peeks` : ''}`;
 }
 
-/** Record a path attempt. Returns true if the step was just completed. */
+/**
+ * Record a path attempt. Returns true if the step was just completed.
+ * Results that cannot belong to the step (a timed sprint, or another kind of session) are ignored.
+ */
 export function recordStepAttempt(stepId: string, r: SessionResult): boolean {
   const step = STEPS.find((s) => s.id === stepId);
-  if (!step) return false;
+  if (!step || r.type !== step.launch.type || (r.type === 'exercise' && r.sprint)) return false;
   const prog = (data.path[stepId] ??= { attempts: 0 });
   prog.attempts++;
   prog.lastResult = describeResult(r);
   const passed = step.pass(r);
-  if (passed && !prog.completedAt) {
-    prog.completedAt = Date.now();
-    prog.best = prog.lastResult;
-    save();
-    return true;
-  }
+  const first = passed && !prog.completedAt;
+  if (first) prog.completedAt = Date.now();
   if (passed) prog.best = prog.lastResult;
   save();
-  return false;
+  return first;
 }

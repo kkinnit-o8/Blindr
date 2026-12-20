@@ -1,9 +1,12 @@
 // Turns everything recorded (drills, puzzles, game moves, illegal attempts,
 // assists, multi-board play) into skill scores, and recommends what to train.
 import { data } from '../store.ts';
-import type { AreaId, GameRecord } from '../store.ts';
+import type { AreaId, GameRecord, StatEvent } from '../store.ts';
 import { THEME_NAMES } from './puzzlegen.ts';
-import { themeAccuracy } from './puzzles.ts';
+import { themeAccuracy, themeAvailability } from './puzzles.ts';
+import { mistakeCount } from './mistakes.ts';
+import { missedCount } from './missed.ts';
+import { CORE_STEPS, isCompleted } from './path.ts';
 import type { Launch } from './types.ts';
 
 export interface AreaInfo {
@@ -65,8 +68,9 @@ export const AREAS: Record<AreaId, AreaInfo> = {
     what: 'Game moves that let the opponent win material or mate.',
     tip: 'Blunder check before you speak: "After my move, what can they capture, and is it defended?"',
     train: [
-      { label: 'Tactics (defence)', launch: { type: 'puzzles', source: 'position', levels: [3, 4], count: 10, themes: ['hanging', 'fork', 'pin', 'skewer'] } },
+      { label: 'Fix your own mistakes', launch: { type: 'puzzles', source: 'mistakes', levels: [], count: 8 } },
       { label: 'Practice game vs ~600', launch: { type: 'game', boards: 1, level: 'b600', color: 'white', strict: 'free' } },
+      { label: 'Loose-piece tactics', launch: { type: 'puzzles', source: 'position', levels: [3, 4], count: 10, themes: ['hanging', 'fork'] } },
     ],
   },
   tactics: {
@@ -81,7 +85,10 @@ export const AREAS: Record<AreaId, AreaInfo> = {
     name: 'Mating patterns',
     what: 'Mate puzzles, and mates in one you missed in games.',
     tip: 'Look at the enemy king\'s escape squares first; then find a check that covers them.',
-    train: [{ label: 'Mate in 1', launch: { type: 'puzzles', source: 'position', levels: [1, 2], count: 10, themes: ['mate1', 'mate2', 'back-rank'] } }],
+    train: [
+      { label: 'Mate in 1', launch: { type: 'puzzles', source: 'position', levels: [1, 2], count: 10, themes: ['mate1'] } },
+      { label: 'Mate in 2', launch: { type: 'puzzles', source: 'position', levels: [3, 4], count: 8, themes: ['mate2'] } },
+    ],
   },
   multiboard: {
     id: 'multiboard',
@@ -98,7 +105,10 @@ export const AREAS: Record<AreaId, AreaInfo> = {
     name: 'Speed',
     what: 'How fast you answer board-geometry drills. Speed shows the picture is automatic, not calculated.',
     tip: 'Do short daily sets of square colours. Aim for under 2 seconds per square.',
-    train: [{ label: 'Square colours (speed)', launch: { type: 'exercise', exercise: 'colors', rounds: 30, level: 1 } }],
+    train: [
+      { label: 'Square colours (speed)', launch: { type: 'exercise', exercise: 'colors', rounds: 30, level: 1 } },
+      { label: '60-second colour sprint', launch: { type: 'exercise', exercise: 'colors', rounds: 30, level: 1, sprintSec: 60 } },
+    ],
   },
 };
 
@@ -110,29 +120,152 @@ export interface AreaScore {
   recentFails: string[];
 }
 
-export function areaScores(): AreaScore[] {
-  const byArea = new Map<AreaId, typeof data.events>();
-  for (const e of data.events) {
-    const list = byArea.get(e.a) ?? [];
-    list.push(e);
-    byArea.set(e.a, list);
+// ---------- scoring ----------
+//
+// Every area is scored from its events as  score = 100 * (2 + S) / (3 + S + F)  where
+//   S = sum of success weights, F = sum of failure weights,
+// and the constants 2 and 1 are a prior that starts every area at 67 and keeps the first few
+// events from swinging the number.
+//
+// Weights:
+// - A failure counts with its severity `w` (a hung piece in a game: 6, a wrong drill answer: 1).
+// - An active success (a drill or puzzle answered correctly) counts 1.
+// - A *passive* success counts much less. Every game move that was not a blunder is logged as a
+//   success for "hanging" and "memory" (and "multiboard" in a simul); taken at face value, two
+//   quiet games would bury a 50% memory-drill record under 80 successes. Passive successes are
+//   recognised by how they are logged (see `classify`) and weighted PASSIVE[area], calibrated so
+//   that one hung piece per 40-move game scores about 60 and one per four games about 85.
+// - Everything is multiplied by a time decay with a 30-day half-life (never below 0.1), so the
+//   score follows current form but does not jump when a single event ages.
+// - "speed" events for wrong answers are dropped: a wrong answer says nothing about speed, and
+//   it is already counted in the drill's own area.
+//
+// An area is `measured` once its undecayed evidence S + F reaches 4 (four drill answers, or
+// sixteen game moves for the passive areas); below that the score is only the prior.
+
+const PRIOR_OK = 2;
+const PRIOR_FAIL = 1;
+const HALF_LIFE_DAYS = 30;
+const MIN_DECAY = 0.1;
+const MIN_EVIDENCE = 4;
+const WINDOW = 400;
+const DAY = 86_400_000;
+/** Weight of a passive (game-move) success per area. */
+const PASSIVE: Partial<Record<AreaId, number>> = { hanging: 0.25, memory: 0.2, multiboard: 0.25 };
+
+interface Weighted {
+  e: StatEvent;
+  /** evidence weight before time decay; 0 = ignore */
+  w: number;
+}
+
+/**
+ * Per-event weights. Game moves are logged as one synchronous burst that starts with a
+ * 'hanging' event (hanging, [tactics], [mates], memory, [multiboard]), so a success for memory
+ * or multiboard that follows a 'hanging' event within a few milliseconds is passive; successes
+ * for 'hanging' are always passive (only game moves produce them). A drill logs its own area
+ * first and 'speed' right after, which is how a speed "failure" caused by a wrong answer is told
+ * apart from a slow answer.
+ */
+function classify(events: StatEvent[]): Weighted[] {
+  const out: Weighted[] = [];
+  let burstAt = -Infinity; // timestamp of the last 'hanging' event
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.a === 'hanging') burstAt = e.t;
+    let w = e.ok ? 1 : Math.max(0.5, e.w ?? 1);
+    if (e.ok) {
+      const inBurst = e.t - burstAt >= 0 && e.t - burstAt <= 5;
+      if (e.a === 'hanging' || ((e.a === 'memory' || e.a === 'multiboard') && inBurst)) w = PASSIVE[e.a] ?? 1;
+      else if (e.w !== undefined && e.w > 0 && e.w < 1) w = e.w; // an explicitly down-weighted success
+    } else if (e.a === 'speed') {
+      const prev = events[i - 1];
+      if (prev && prev.a !== 'speed' && !prev.ok && Math.abs(e.t - prev.t) <= 5) w = 0;
+    }
+    out.push({ e, w });
   }
+  return out;
+}
+
+function scoreOf(list: Weighted[], now: number): { score: number; evidence: number } {
+  let ok = PRIOR_OK;
+  let fail = PRIOR_FAIL;
+  let evidence = 0;
+  for (const { e, w } of list.slice(-WINDOW)) {
+    if (!w) continue;
+    const decay = Math.max(MIN_DECAY, Math.pow(0.5, Math.max(0, now - e.t) / (HALF_LIFE_DAYS * DAY)));
+    evidence += w;
+    if (e.ok) ok += w * decay;
+    else fail += w * decay;
+  }
+  return { score: Math.round((100 * ok) / (ok + fail)), evidence };
+}
+
+function byArea(upTo = Infinity): Map<AreaId, Weighted[]> {
+  const map = new Map<AreaId, Weighted[]>();
+  for (const x of classify(data.events)) {
+    if (x.e.t > upTo || !(x.e.a in AREAS)) continue;
+    const list = map.get(x.e.a);
+    if (list) list.push(x);
+    else map.set(x.e.a, [x]);
+  }
+  return map;
+}
+
+export function areaScores(now: number = Date.now()): AreaScore[] {
+  const map = byArea();
   return (Object.keys(AREAS) as AreaId[]).map((id) => {
-    const evs = (byArea.get(id) ?? []).slice(-150);
-    // Recent events weigh more; failures weigh by their severity.
-    let ok = 2;
-    let fail = 1;
-    evs.forEach((e, i) => {
-      const rec = 0.5 + (0.5 * (i + 1)) / evs.length;
-      if (e.ok) ok += rec;
-      else fail += rec * (e.w ?? 1);
-    });
-    const recentFails = evs
-      .filter((e) => !e.ok && e.d)
-      .slice(-3)
-      .map((e) => e.d!);
-    return { id, score: Math.round((100 * ok) / (ok + fail)), samples: evs.length, measured: evs.length >= 5, recentFails };
+    const list = map.get(id) ?? [];
+    const { score, evidence } = scoreOf(list, now);
+    // The three most recent distinct failure notes, oldest first (the last one is the newest).
+    const recentFails: string[] = [];
+    for (let i = list.length - 1; i >= 0 && recentFails.length < 3; i--) {
+      const d = list[i].e.d;
+      if (!list[i].e.ok && d && !recentFails.includes(d)) recentFails.unshift(d);
+    }
+    return { id, score, samples: list.filter((x) => x.w > 0).length, measured: evidence >= MIN_EVIDENCE, recentFails };
   });
+}
+
+/**
+ * Weekly history of an area's score, oldest first; the last entry is the week ending now.
+ * Each entry is the score as it stood at the end of that week (same formula as `areaScores`),
+ * or NaN when the area got no new events during that week - a gap, not a guess.
+ */
+export function areaTrend(id: AreaId, weeks = 8, now: number = Date.now()): number[] {
+  const list = byArea(now).get(id) ?? [];
+  const out: number[] = [];
+  for (let k = weeks - 1; k >= 0; k--) {
+    const end = now - k * 7 * DAY;
+    const start = end - 7 * DAY;
+    const upTo = list.filter((x) => x.e.t <= end);
+    const active = upTo.some((x) => x.w > 0 && x.e.t > start);
+    out.push(active ? scoreOf(upTo, end).score : NaN);
+  }
+  return out;
+}
+
+/**
+ * One 0-100 "simul readiness" number.
+ *
+ *   path  = completed core steps / number of core steps          (0..1)
+ *   skill = mean score of the measured areas / 100               (0..1)
+ *   c     = measured areas / all areas                           (how much of the skill picture is known)
+ *   score = 100 * (0.6 * path + 0.4 * (c * skill + (1 - c) * path))
+ *
+ * The path counts most because each step is a real test passed in one sitting; the measured
+ * areas add how well the skills are holding up right now. Areas without data lean on the path
+ * progress instead of being counted as zero or as perfect. A new user starts at 0; the full
+ * path with every area at 100 gives 100.
+ */
+export function readiness(now: number = Date.now()): { score: number; measured: number } {
+  const path = CORE_STEPS.filter((s) => isCompleted(s.id)).length / CORE_STEPS.length;
+  const scores = areaScores(now);
+  const measured = scores.filter((a) => a.measured);
+  const skill = measured.length ? measured.reduce((n, a) => n + a.score, 0) / measured.length / 100 : 0;
+  const c = measured.length / scores.length;
+  const score = Math.round(100 * (0.6 * path + 0.4 * (c * skill + (1 - c) * path)));
+  return { score: Math.max(0, Math.min(100, score)), measured: measured.length };
 }
 
 export interface GameStats {
@@ -201,14 +334,37 @@ export interface Recommendation {
   reason: string;
 }
 
-/** Weakest measured areas first (unmeasured areas are not judged). */
+const TACTIC_THEMES = ['fork', 'pin', 'skewer', 'discovered', 'hanging', 'promotion'];
+
+/**
+ * The drills for an area that make sense right now: the mistake trainer only when there are
+ * mistakes to fix, themed sets only when the bank has that theme, and for tactics the user's
+ * weakest theme first.
+ */
+export function trainFor(id: AreaId): { label: string; launch: Launch }[] {
+  const avail = themeAvailability('position');
+  let list = AREAS[id].train.filter((t) => {
+    if (t.launch.type !== 'puzzles') return true;
+    if (t.launch.source === 'mistakes') return mistakeCount() > 0;
+    if (t.launch.source === 'missed') return missedCount().due > 0;
+    return !t.launch.themes?.length || t.launch.source !== 'position' || t.launch.themes.some((th) => avail[th]?.count);
+  });
+  if (id === 'tactics') {
+    const weak = weakestThemes(8).find((w) => TACTIC_THEMES.includes(w.theme) && w.rate < 0.7 && avail[w.theme]?.count);
+    if (weak) list = [{ label: `${weak.name} (your weakest theme)`, launch: { type: 'puzzles', source: 'position', levels: [3, 4], count: 10, themes: [weak.theme] } }, ...list];
+    if (missedCount().due > 0) list = [...list, { label: 'Retry missed puzzles', launch: { type: 'puzzles', source: 'missed', levels: [], count: 10 } }];
+  }
+  return list.length ? list : AREAS[id].train.slice(-1);
+}
+
+/** Weakest measured areas first (unmeasured areas are not judged). `area.train` holds only drills that apply now. */
 export function recommendations(limit = 3): Recommendation[] {
   const scores = areaScores().filter((a) => a.measured);
-  scores.sort((a, b) => a.score - b.score);
+  scores.sort((a, b) => a.score - b.score || a.id.localeCompare(b.id));
   return scores
     .filter((s) => s.score < 85)
     .slice(0, limit)
-    .map((s) => ({ area: AREAS[s.id], score: s, reason: s.recentFails[s.recentFails.length - 1] ?? AREAS[s.id].what }));
+    .map((s) => ({ area: { ...AREAS[s.id], train: trainFor(s.id) }, score: s, reason: s.recentFails[s.recentFails.length - 1] ?? AREAS[s.id].what }));
 }
 
 export function weakestThemes(limit = 3): { theme: string; name: string; rate: number; attempts: number }[] {
