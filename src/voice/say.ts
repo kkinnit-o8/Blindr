@@ -102,18 +102,62 @@ function fileSay(f: string): string {
   return useNato ? NATO['abcdefgh'.indexOf(f)] : LETTER_SAY[f];
 }
 
+const SAN_PIECE: Record<string, string> = { K: 'King', Q: 'Queen', R: 'Rook', B: 'Bishop', N: 'Knight' };
+const SAN_SUFFIX = (s: string): string => (s === '#' ? ', checkmate' : s === '+' ? ', check' : '');
+
 /** Convert display text to TTS-friendly text. */
 export function speechify(text: string): string {
   return (
     text
+      // raw notation that slipped into a sentence: "O-O", "Nbd7", "Qxh7#", "exd5", "e8=Q"
+      .replace(/(^|[^\w-])(?:O-O-O|0-0-0)([+#]?)(?![\w-])/g, (_, pre: string, suf: string) => `${pre}castles queenside${SAN_SUFFIX(suf)}`)
+      .replace(/(^|[^\w-])(?:O-O|0-0)([+#]?)(?![\w-])/g, (_, pre: string, suf: string) => `${pre}castles kingside${SAN_SUFFIX(suf)}`)
+      .replace(/\b([KQRBN])([a-h]?[1-8]?)(x?)([a-h][1-8])([+#]?)(?![\w])/g, (_, p: string, from: string, x: string, to: string, suf: string) => {
+        const origin = from.length === 2 ? ` from ${from}` : from ? ` ${/[a-h]/.test(from) ? fileSay(from) : from}` : '';
+        return `${SAN_PIECE[p]}${origin} ${x ? (from.length === 2 ? 'takes on ' : 'takes ') : from.length === 2 ? 'to ' : ''}${to}${SAN_SUFFIX(suf)}`;
+      })
+      .replace(/\b([a-h])x([a-h][1-8])/g, '$1 takes $2')
+      .replace(/\b([a-h][18])=([QRBN])\b/g, (_, sq: string, p: string) => `${sq}, promotes to ${SAN_PIECE[p].toLowerCase()}`)
+      .replace(/\b([a-h][1-8])([+#])(?![\w])/g, (_, sq: string, suf: string) => `${sq}${SAN_SUFFIX(suf)}`)
       // squares: e4 -> "E 4"
       .replace(/\b([a-h])([1-8])\b/g, (_, f: string, r: string) => `${fileSay(f)} ${r}`)
-      // pawn capture origin file: "e takes" -> "E takes"
+      // a lone file letter: "e takes", "the a file", "a-file" (otherwise "a" is read as the article)
       .replace(/\b([a-h]) takes\b/gi, (_, f: string) => `${fileSay(f.toLowerCase())} takes`)
+      .replace(/\b([a-h])[ -]file\b/g, (_, f: string) => `${fileSay(f)} file`)
       .replace(/\.\.\./g, '.')
-      .replace(/\bkingside\b/g, 'king side')
-      .replace(/\bqueenside\b/g, 'queen side')
+      .replace(/…/g, '.')
+      .replace(/\bkingside\b/gi, (m) => (m[0] === 'K' ? 'King side' : 'king side'))
+      .replace(/\bqueenside\b/gi, (m) => (m[0] === 'Q' ? 'Queen side' : 'queen side'))
   );
+}
+
+/** Full-move number of a played move, read from the position it was played in. */
+function moveNumberOf(p: PlayedMove, fallback: number): number {
+  const n = Number(p.fenBefore.split(' ')[5]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Only the last `count` full moves, with move numbers: ["12. Knight f3, Knight c6.", "13. e4."].
+ * Used by the "last moves" command, where reading the whole game would take too long.
+ */
+export function lastMovesSentences(history: PlayedMove[], count = 2): string[] {
+  if (!history.length) return ['No moves have been played yet.'];
+  const rows: { num: number; white?: PlayedMove; black?: PlayedMove }[] = [];
+  history.forEach((p, i) => {
+    const num = moveNumberOf(p, Math.floor(i / 2) + 1);
+    let row = rows[rows.length - 1];
+    if (!row || row.num !== num || (p.color === WHITE ? row.white || row.black : row.black)) {
+      row = { num };
+      rows.push(row);
+    }
+    if (p.color === WHITE) row.white = p;
+    else row.black = p;
+  });
+  return rows.slice(-Math.max(1, Math.floor(count))).map((r) => {
+    if (!r.white) return `${r.num}... ${playedWords(r.black!)}.`;
+    return `${r.num}. ${playedWords(r.white)}${r.black ? `, ${playedWords(r.black)}` : ''}.`;
+  });
 }
 
 export function scoreWords(points: number): string {
