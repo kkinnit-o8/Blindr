@@ -1,21 +1,46 @@
 // Blindfold games and simuls. An announcer goes board to board: "Board 2. Knight f6."
 // You answer with your move. Bots are human-like (~400–1400).
-import { PIECE_NAMES, WHITE, pieceColor, pieceType, sqName } from '../../chess/board.ts';
+//
+// The game is checkpointed into `data.active` after every half-move, so it survives a reload
+// or the OS killing the app, and can be resumed with `launch.resume`.
+import { PIECE_NAMES, WHITE, pieceColor, pieceType, sameMove, sqName } from '../../chess/board.ts';
 import type { Color, Move } from '../../chess/board.ts';
 import { Game } from '../../chess/game.ts';
-import type { GameResult } from '../../chess/game.ts';
-import { botEval, botLevel, chooseBotMove } from '../../chess/bot.ts';
+import type { GameResult, PlayedMove } from '../../chess/game.ts';
+import { botLevel, chooseBotMove } from '../../chess/bot.ts';
 import type { BotLevel } from '../../chess/bot.ts';
 import { analyzeMove } from '../../chess/analysis.ts';
-import { Searcher } from '../../chess/search.ts';
+import type { MoveAnalysis } from '../../chess/analysis.ts';
+import { Searcher, isMateScore } from '../../chess/search.ts';
 import { areaForIllegal } from '../../training/weakness.ts';
-import type { GameSessionResult, Launch, Strictness } from '../../training/types.ts';
-import { parseCommand, parseMoveAlternatives, parseYesNo } from '../../voice/parse.ts';
+import type { GameSessionResult, Strictness } from '../../training/types.ts';
+import { parseCommand, parseMoveAlternatives } from '../../voice/parse.ts';
 import { colorName, listJoin, moveListSentences, moveWords, pieceWord, positionSentences, scoreWords, sidePieces } from '../../voice/say.ts';
 import { voice } from '../../voice/speech.ts';
-import { addEvent, data, save } from '../../store.ts';
+import { addEvent, data, save, saveNow } from '../../store.ts';
 import type { BoardRecord, GameRecord } from '../../store.ts';
-import type { SessionShell } from './shell.ts';
+import type { BoardStatus, SessionShell } from './shell.ts';
+import {
+  archiveActive,
+  blunderReason,
+  buildActive,
+  countMissed,
+  debriefSentences,
+  hasContact,
+  isGuardWorthy,
+  isPlainYes,
+  lastMovesText,
+  markLastRecord,
+  moveEvents,
+  newBoardRecord,
+  nextTurn,
+  restoreActive,
+  resumeRecap,
+  uniqueGameId,
+} from './gamestate.ts';
+import type { GameLaunch, StatEv } from './gamestate.ts';
+
+export { describeActive, discardActive, lastGameRecordId } from './gamestate.ts';
 
 interface Board {
   n: number; // 1-based board number
@@ -23,10 +48,18 @@ interface Board {
   user: Color;
   bot: BotLevel;
   pending: Move | null; // bot reply chosen but not yet announced
+  pendingBlunder: boolean; // the pending reply hangs material
   rec: BoardRecord;
   done: boolean;
   losingStreak: number;
+  prevStreak: number; // losingStreak before the user's last move (restored by a take-back)
   lastAnnounce: string;
+  lastAnalysis: MoveAnalysis | null; // analysis of the user's last move (reused for the bot's eval)
+  events: StatEv[] | null; // stat events of the user's last move, held back until it can no longer be taken back
+  cleanMoves: number; // legal moves in a row without an illegal attempt, assist or peek
+  oppBlunderPly: number; // ply of the last bot move counted as an opponent blunder
+  drawPly: number; // ply at which the last draw offer was declined
+  warnedMate: boolean; // the user was warned by the blunder check and played the move anyway
 }
 
 function resultFor(b: Board, r: GameResult): BoardRecord['result'] {
@@ -51,49 +84,126 @@ function materialText(b: Board): string {
   return d > 0 ? `You are up about ${pawns} pawn${pawns > 1 ? 's' : ''} in material.` : `You are down about ${pawns} pawn${pawns > 1 ? 's' : ''} in material.`;
 }
 
-export async function runGame(shell: SessionShell, launch: Extract<Launch, { type: 'game' }>, stepId?: string): Promise<GameSessionResult> {
+/** Longest stretch between two checkpoints that still counts as play time (thinking, not "app in the pocket"). */
+const IDLE_CAP_MS = 10 * 60_000;
+const points = (boards: Board[]): number => boards.reduce((s, b) => s + (b.rec.result === 'win' ? 1 : b.rec.result === 'draw' ? 0.5 : 0), 0);
+
+export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdIn?: string): Promise<GameSessionResult> {
+  let launch = launchIn;
+  let stepId = stepIdIn;
+  // ----- new game or resume -----
+  const restored = launch.resume ? restoreActive(data.active) : null;
+  let started = Date.now();
+  let elapsed = 0;
+  if (restored && data.active) {
+    launch = { ...data.active.launch, resume: true };
+    stepId = data.active.stepId ?? stepIdIn;
+    started = data.active.started;
+    elapsed = data.active.elapsedMs;
+  } else if (data.active) {
+    // Starting a new game over an unfinished one: keep the old one as a record for review.
+    archiveActive(false);
+  }
   const level = botLevel(launch.level);
   const strict: Strictness = launch.strict;
-  const nb = Math.max(1, Math.min(6, launch.boards));
-  const started = Date.now();
+  const nb = restored ? restored.boards.length : Math.max(1, Math.min(6, launch.boards));
   const boards: Board[] = [];
+  const blank = { pending: null, pendingBlunder: false, prevStreak: 0, lastAnnounce: '', lastAnalysis: null, events: null, cleanMoves: 0, oppBlunderPly: -1, drawPly: -1, warnedMate: false };
   for (let i = 0; i < nb; i++) {
+    const r = restored?.boards[i];
+    if (r) {
+      boards.push({ ...blank, n: i + 1, game: r.game, user: r.user, bot: level, rec: r.rec, done: r.done, losingStreak: r.losingStreak });
+      continue;
+    }
     let user: Color = WHITE;
     if (launch.color === 'black') user = 1;
     else if (launch.color === 'random') user = Math.random() < 0.5 ? 0 : 1;
     else if (launch.color === 'alternate') user = (i % 2) as Color;
-    boards.push({
-      n: i + 1,
-      game: new Game(),
-      user,
-      bot: level,
-      pending: null,
-      done: false,
-      losingStreak: 0,
-      lastAnnounce: '',
-      rec: {
-        userColor: user,
-        sans: [],
-        result: 'unfinished',
-        reason: '',
-        analysis: [],
-        illegal: [],
-        assists: 0,
-        peeks: 0,
-        undos: 0,
-        missedOpponentBlunders: 0,
-        opponentBlunders: 0,
-      },
-    });
+    boards.push({ ...blank, n: i + 1, game: new Game(), user, bot: level, rec: newBoardRecord(user), done: false, losingStreak: 0 });
   }
   const multi = nb > 1;
   // Read-only hook for automated tests.
   (window as unknown as { __blindrGame?: unknown }).__blindrGame = { fens: () => boards.map((b) => b.game.pos.toFEN()), done: () => boards.map((b) => b.done) };
   const prefix = (b: Board): string => (multi ? `Board ${b.n}. ` : '');
+  const opp = (b: Board): Color => (b.user ^ 1) as Color;
   const result: GameSessionResult = { type: 'game', boards: [], points: 0, peeks: 0, assists: 0, aborted: false };
+
+  let turn = restored ? restored.turn : 0; // board whose turn it is in the rotation
+  let cur: Board | null = null; // board being handled
+  let awaiting: Board | null = null; // board that is waiting for the user's move
+  let tick = Date.now();
+  let finalized = false;
+
+  /** Add the time since the last call to the play time (long gaps are capped: the app was put away). */
+  const touch = (): void => {
+    const now = Date.now();
+    elapsed += Math.min(Math.max(0, now - tick), IDLE_CAP_MS);
+    tick = now;
+  };
+
+  const strip = (): void => {
+    const list: BoardStatus[] = boards.map((b) => ({
+      n: b.n,
+      label: `move ${b.game.pos.fullmove}`,
+      state: b.done && b.rec.result !== 'unfinished' ? b.rec.result : b === cur ? 'active' : 'waiting',
+    }));
+    shell.setBoardStrip(list);
+  };
+
+  /** Write the game into data.active. `now`: write to storage immediately (after every half-move). */
+  const checkpoint = (now = true): void => {
+    if (finalized) return;
+    touch();
+    for (const b of boards) b.rec.sans = b.game.sans();
+    data.active = buildActive(launch, stepId, started, elapsed, turn, boards);
+    if (now) saveNow();
+    else save();
+    strip();
+  };
+
+  const flushEvents = (b: Board): void => {
+    if (!b.events) return;
+    for (const [area, ok, w, d] of b.events) addEvent(area, ok, w, d);
+    b.events = null;
+  };
+
+  /** Run engine work: show the busy indicator and let the UI paint / speech start first. */
+  const think = async <T>(fn: () => T): Promise<T> => {
+    shell.setBusy(true);
+    try {
+      await shell.pause(16);
+      return fn();
+    } finally {
+      shell.setBusy(false);
+    }
+  };
+
+  // ----- input -----
+  // An input that arrived before a board was announced cannot be an answer to it (in a simul it
+  // would be played on the wrong board), so it is dropped. Input given while the announcement is
+  // being spoken (barge-in) is kept.
+  let pendingIn: Promise<string[]> | null = null;
+  const input = async (): Promise<string[]> => {
+    const p = pendingIn ?? shell.input();
+    pendingIn = null;
+    const r = await p;
+    return r;
+  };
+  const dropStale = async (): Promise<void> => {
+    let p = pendingIn;
+    if (!p) {
+      p = shell.input();
+      p.catch(() => undefined);
+    }
+    pendingIn = null;
+    const stale = await Promise.race([p.then(() => true), shell.pause(0).then(() => false)]);
+    if (stale) shell.note('Ignored: that came before the move was announced.');
+    else pendingIn = p;
+  };
 
   const chips = [
     { label: 'Repeat', cmd: 'repeat' },
+    { label: 'Last moves', cmd: 'last moves', title: 'Read the last two moves of this board' },
     { label: 'Moves', cmd: 'moves' },
     ...(strict === 'pure' ? [] : [{ label: 'Position', cmd: 'position', title: 'Read the position (counts as an assist)' }]),
     ...(strict === 'free' ? [{ label: 'Peek 👁', cmd: 'peek' }] : []),
@@ -104,17 +214,43 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
   ];
   shell.setChips(chips);
 
-  const finish = async (b: Board, r: GameResult): Promise<void> => {
+  /** "Board 2. Knight f6." (the opponent's last move) or "Board 2. Your move." */
+  const announceFor = (b: Board): string => {
+    const last = b.game.lastMove();
+    if (!last || last.color === b.user) return `${prefix(b)}Your move.`;
+    const words = moveWords(last.move, last.san);
+    return multi ? `${prefix(b)}${words}.` : `${colorName(opp(b))}: ${words}.`;
+  };
+  const recap = (b: Board): string => {
+    const a = b.lastAnnounce || announceFor(b);
+    return /Your move\.$/.test(a) ? a : `${a} Your move.`;
+  };
+  shell.onResume = () => {
+    tick = Date.now(); // time spent paused or in the background is not play time
+    return awaiting && !awaiting.done ? recap(awaiting) : null;
+  };
+
+  const finish = async (b: Board, r: GameResult, brief = false): Promise<void> => {
     b.done = true;
+    b.pending = null;
     b.rec.result = resultFor(b, r);
     b.rec.reason = r.reason;
-    b.rec.sans = b.game.sans();
+    flushEvents(b);
+    awaiting = null;
+    turn = Math.max(
+      0,
+      nextTurn(
+        boards.map((x) => x.done),
+        boards.indexOf(b) + 1,
+      ),
+    );
+    checkpoint();
     let text: string;
     if (b.rec.result === 'win') {
       text = r.reason === 'checkmate' ? `Checkmate! You win${multi ? ` board ${b.n}` : ''}.` : `Your opponent resigns${multi ? ` on board ${b.n}` : ''}. You win!`;
       voice.beep('done');
     } else if (b.rec.result === 'loss') {
-      text = r.reason === 'checkmate' ? `That is checkmate. You lost${multi ? ` board ${b.n}` : ''}.` : `You resigned${multi ? ` board ${b.n}` : ''}.`;
+      text = r.reason === 'checkmate' ? `${brief ? '' : 'That is checkmate. '}You lost${multi ? ` board ${b.n}` : ''}.` : `You resigned${multi ? ` board ${b.n}` : ''}.`;
       voice.beep('bad');
     } else {
       text = `${multi ? `Board ${b.n} is` : 'The game is'} drawn by ${REASON_TEXT[r.reason] ?? r.reason}.`;
@@ -122,55 +258,124 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
     await shell.say(text, b.rec.result === 'win' ? 'good' : b.rec.result === 'loss' ? 'bad' : 'app');
   };
 
+  /** Choose the bot's reply (announced when the rotation comes back to this board). */
   const computeBotReply = (b: Board): void => {
-    b.pending = chooseBotMove(b.game.pos, b.bot, b.game.ply);
+    const pos = b.game.pos;
+    const m = chooseBotMove(pos, b.bot, b.game.ply);
+    b.pending = m;
+    b.pendingBlunder = false;
+    // Did the bot just hang something? (for "missed opponent blunder" stats.) The value of the
+    // position before its move is already known from the analysis of the user's move.
+    const la = b.lastAnalysis;
+    if (la && la.ply === b.game.ply - 1) {
+      const c = pos.clone();
+      c.makeMove(m);
+      if (c.hasLegalMove()) {
+        const after = new Searcher(80_000).search(c, 2).score; // user's perspective
+        b.pendingBlunder = after - la.playedScore >= 250 && after >= 200;
+      }
+    }
   };
 
-  /** Bot's eval after the user's move (bot to move): track hopeless positions for resignation. */
-  const botShouldResign = (b: Board): boolean => {
+  /** Track hopeless positions for resignation, using the analysis of the user's move (no extra search). */
+  const botShouldResign = (b: Board, a: MoveAnalysis): boolean => {
     if (!data.settings.botResigns || b.game.ply < 30) return false;
-    const e = botEval(b.game.pos);
-    b.losingStreak = e <= -1000 ? b.losingStreak + 1 : 0;
+    const userScore = isMateScore(a.playedScore) ? Math.sign(a.playedScore) * 10000 : a.playedScore;
+    b.losingStreak = userScore >= 1000 ? b.losingStreak + 1 : 0;
     return b.losingStreak >= 3;
   };
 
+  const undoLimit = strict === 'free' ? 99 : 2;
+
+  /** Take back the user's last move and the reply to it. Returns the user's move, or null if there is none. */
+  const takeBack = (b: Board): PlayedMove | null => {
+    const h = b.game.history;
+    if (!(h.length >= 2 && h[h.length - 1].color !== b.user && h[h.length - 2].color === b.user)) return null;
+    const botPly = h.length - 1;
+    b.game.undo();
+    const mine = b.game.undo()!;
+    const ply = b.game.ply;
+    b.rec.undos++;
+    b.rec.analysis = b.rec.analysis.filter((x) => x.ply < ply);
+    // Illegal attempts made in the position that no longer exists would point at the wrong move in the review.
+    b.rec.illegal = b.rec.illegal.filter((x) => x.ply <= ply);
+    if (b.oppBlunderPly === botPly) b.rec.opponentBlunders = Math.max(0, b.rec.opponentBlunders - 1);
+    b.oppBlunderPly = -1;
+    b.rec.missedOpponentBlunders = countMissed(b.rec.analysis);
+    b.events = null; // the move never happened: no stats for it
+    b.cleanMoves = Math.max(0, b.cleanMoves - 1);
+    b.losingStreak = b.prevStreak;
+    b.prevStreak = 0;
+    b.lastAnalysis = null;
+    b.pending = null;
+    b.warnedMate = false;
+    b.drawPly = -1;
+    b.lastAnnounce = announceFor(b);
+    turn = boards.indexOf(b);
+    checkpoint();
+    return mine;
+  };
+
+  /** Announce (and play) the bot's move. Returns false when the game on this board is over. */
   const announceBotMove = async (b: Board): Promise<boolean> => {
+    if (!b.pending) await think(() => computeBotReply(b));
     const m = b.pending!;
     b.pending = null;
-    const pos = b.game.pos;
-    const words = moveWords(m, pos.san(m));
-    // Did the bot just hang something? (for "missed opponent blunder" stats)
-    const before = new Searcher(80_000).search(pos.clone(), 2).score;
+    const words = moveWords(m, b.game.pos.san(m));
+    if (b.pendingBlunder) {
+      b.rec.opponentBlunders++;
+      b.oppBlunderPly = b.game.ply;
+    }
+    b.pendingBlunder = false;
     b.game.play(m);
-    const after = new Searcher(80_000).search(b.game.pos.clone(), 2).score; // user's perspective
-    const blundered = -before - after <= -250 && after >= 200;
-    if (blundered) b.rec.opponentBlunders++;
-    b.lastAnnounce = multi ? `${prefix(b)}${words}.` : `${colorName((b.user ^ 1) as Color)}: ${words}.`;
+    b.lastAnnounce = multi ? `${prefix(b)}${words}.` : `${colorName(opp(b))}: ${words}.`;
+    turn = boards.indexOf(b);
+    checkpoint();
+    await dropStale();
     voice.beep('move');
     await shell.say(b.lastAnnounce);
-    if (b.game.result) {
-      await finish(b, b.game.result);
+    const r = b.game.result;
+    if (!r) return true;
+    // A (probably misheard) move walked into mate: offer the take-back before the game is closed.
+    const la = b.lastAnalysis;
+    if (r.reason === 'checkmate' && la?.tags.includes('allowed-mate') && !b.warnedMate && b.rec.undos < undoLimit) {
+      await shell.say('Checkmate. Say take back to undo your last move, or say done.', 'bad');
+      const ans = await input();
+      if (parseCommand(ans[0])?.cmd === 'undo') {
+        const mine = takeBack(b);
+        if (mine) {
+          await shell.say(`Took back your move ${moveWords(mine.move, mine.san)} and the reply. ${recap(b)}`);
+          return true;
+        }
+      }
+      await finish(b, r, true);
       return false;
     }
-    return true;
+    await finish(b, r);
+    return false;
   };
 
   const assist = (b: Board, what: string): boolean => {
     if (strict === 'pure') return false;
     b.rec.assists++;
     result.assists++;
+    b.cleanMoves = 0;
     addEvent('memory', false, 2, `Asked for help: ${what}`);
+    checkpoint(false);
     return true;
   };
 
-  const help = `Say your move, like knight f3, e takes d5, or castles kingside. Commands: repeat, moves, ${strict === 'pure' ? '' : 'position, where is my knight, what is on e4, '}take back, offer draw, resign.${strict === 'free' ? ' Say peek to look at the board.' : ''}`;
+  const help = `Say your move, like knight f3, e takes d5, or castles kingside. Commands: repeat, last moves, moves, ${strict === 'pure' ? '' : 'position, where is my knight, what is on e4, '}take back, offer draw, resign, pause, slower, faster.${strict === 'free' ? ' Say peek to look at the board.' : ''}`;
 
-  /** Ask for the user's move on board b. Returns the move or 'resign' / 'draw'. */
-  const getMove = async (b: Board): Promise<Move | 'resign' | 'draw' | 'undone'> => {
+  /** Ask for the user's move on board b. `first`: an answer that was already given (to another question). */
+  const getMove = async (b: Board, first: string[] | null): Promise<Move | 'resign' | 'draw' | 'undone'> => {
     shell.setPad('move');
+    let carry = first;
     for (;;) {
       const pos = b.game.pos;
-      const alts = await shell.input();
+      awaiting = b;
+      const alts = carry ?? (await input());
+      carry = null;
       const cmd = parseCommand(alts[0]);
       if (cmd) {
         switch (cmd.cmd) {
@@ -181,6 +386,24 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
             if (!b.game.history.length) await shell.say('No moves yet. Your move.');
             else await shell.say([`${prefix(b)}Moves:`, ...moveListSentences(b.game.history)]);
             continue;
+          case 'lastmoves':
+            if (!b.game.history.length) await shell.say('No moves yet. Your move.');
+            else await shell.say([`${prefix(b)}Last moves:`, ...lastMovesText(b.game.history), 'Your move.']);
+            continue;
+          case 'pause':
+            touch();
+            await shell.pauseSession();
+            tick = Date.now();
+            await shell.say(recap(b));
+            continue;
+          case 'slower':
+          case 'faster': {
+            const before = data.settings.rate;
+            const rate = shell.nudgeRate(cmd.cmd === 'slower' ? -0.1 : 0.1);
+            save();
+            await shell.say(rate === before ? `That is the ${cmd.cmd === 'slower' ? 'slowest' : 'fastest'} speed.` : cmd.cmd === 'slower' ? 'Slower.' : 'Faster.');
+            continue;
+          }
           case 'position':
           case 'mypieces':
           case 'theirpieces': {
@@ -188,12 +411,12 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
               await shell.say('Not allowed in this step. You can say repeat or moves.');
               continue;
             }
-            const c = cmd.cmd === 'mypieces' ? b.user : cmd.cmd === 'theirpieces' ? ((b.user ^ 1) as Color) : null;
+            const c = cmd.cmd === 'mypieces' ? b.user : cmd.cmd === 'theirpieces' ? opp(b) : null;
             await shell.say(c === null ? positionSentences(pos, b.user) : `${colorName(c)}: ${sidePieces(pos, c)}`);
             continue;
           }
           case 'whereis': {
-            const color: Color = cmd.color === 'mine' ? b.user : cmd.color === 'theirs' ? ((b.user ^ 1) as Color) : (cmd.color as Color);
+            const color: Color = cmd.color === 'mine' ? b.user : cmd.color === 'theirs' ? opp(b) : (cmd.color as Color);
             if (!assist(b, `where is the ${PIECE_NAMES[cmd.piece!]}`)) {
               await shell.say('Not allowed in this step.');
               continue;
@@ -228,24 +451,20 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
             }
             b.rec.peeks++;
             result.peeks++;
+            b.cleanMoves = 0;
             addEvent('memory', false, 3, 'Peeked at the board');
+            checkpoint(false);
             shell.showBoard(pos.toFEN(), { flip: b.user === 1, ms: 5000, label: `${multi ? `Board ${b.n} · ` : ''}peek` });
             await shell.say('Here is the board for five seconds.');
             continue;
           case 'undo': {
-            const h = b.game.history;
-            const limit = strict === 'free' ? 99 : 2;
-            if (b.rec.undos >= limit) {
+            if (b.rec.undos >= undoLimit) {
               await shell.say('No more take-backs in this game.');
               continue;
             }
-            if (h.length >= 2 && h[h.length - 1].color !== b.user && h[h.length - 2].color === b.user) {
-              b.game.undo();
-              const mine = b.game.undo()!;
-              b.rec.undos++;
-              b.rec.analysis.pop();
-              b.lastAnnounce = '';
-              await shell.say(`Took back your move ${moveWords(mine.move, mine.san)} and the reply. ${prefix(b)}Your move.`);
+            const mine = takeBack(b);
+            if (mine) {
+              await shell.say(`Took back your move ${moveWords(mine.move, mine.san)} and the reply. ${recap(b)}`);
               return 'undone';
             }
             await shell.say('There is no move of yours to take back here.');
@@ -253,29 +472,46 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
           }
           case 'resign': {
             await shell.say(`Resign${multi ? ` board ${b.n}` : ''}? Say yes to confirm.`);
-            const a = await shell.input();
-            if (parseYesNo(a[0]) === true) return 'resign';
-            await shell.say('Okay, game on. Your move.');
+            const a = await input();
+            if (isPlainYes(a[0])) return 'resign';
+            // Anything but a plain yes cancels. A move or another command given instead is acted on.
+            const c2 = parseCommand(a[0])?.cmd;
+            if (c2 && c2 !== 'no') carry = a;
+            else if (!c2 && parseMoveAlternatives(pos, a).type !== 'none') {
+              shell.note('Not resigning.');
+              carry = a;
+            } else await shell.say('Okay, game on. Your move.');
             continue;
           }
           case 'draw': {
+            if (b.drawPly === b.game.ply) {
+              await shell.say('Your opponent already declined. Your move.');
+              continue;
+            }
             // The opponent accepts only when it is clearly worse.
-            const s = new Searcher(100_000).search(b.game.pos.clone(), 2).score; // user's perspective
-            if (s >= 150) return 'draw';
-            await shell.say('Your opponent declines the draw. Your move.');
+            const s = await think(() => new Searcher(100_000).search(b.game.pos.clone(), 2).score); // user's perspective
+            if (s < 150) {
+              b.drawPly = b.game.ply;
+              await shell.say('Your opponent declines the draw. Your move.');
+              continue;
+            }
+            // It would accept, which means you are better: make sure "draw" was not misheard.
+            await shell.say(`Your opponent would accept. Agree a draw${multi ? ` on board ${b.n}` : ''}? Say yes to confirm.`);
+            const a = await input();
+            if (isPlainYes(a[0])) return 'draw';
+            const c2 = parseCommand(a[0])?.cmd;
+            if ((c2 && c2 !== 'no') || (!c2 && parseMoveAlternatives(pos, a).type !== 'none')) carry = a;
+            else await shell.say('Okay, game on. Your move.');
             continue;
           }
           case 'help':
             await shell.say(help);
             continue;
           case 'exit':
-            await shell.say('To stop, press the X at the top. Your move.');
+            await shell.say('To stop, press the X at the top. The game is saved and you can continue it later. Your move.');
             continue;
-          case 'hint':
-          case 'solution':
-          case 'next':
-          case 'yes':
-          case 'no':
+          default:
+            // hint, solution, next, yes, no, resume ...: nothing to do in a game.
             await shell.say(`${prefix(b)}Your move.`);
             continue;
         }
@@ -292,16 +528,21 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
       if (r.type === 'illegal') {
         voice.beep('bad');
         b.rec.illegal.push({ ply: b.game.ply, text: alts[0], reason: r.reason, piece: r.piece });
+        b.cleanMoves = 0;
         data.illegal[r.reason] = (data.illegal[r.reason] ?? 0) + 1;
         addEvent(areaForIllegal(r.reason, r.piece), false, 3, `Illegal move in a game: "${alts[0]}" (${r.message})`);
+        checkpoint(false);
         await shell.say(`${r.message} ${prefix(b)}Your move.`, 'bad');
         continue;
       }
       if (data.settings.confirmMoves) {
         await shell.say(`${moveWords(r.move, pos.san(r.move))}?`);
-        const a = await shell.input();
-        if (parseYesNo(a[0]) !== true && parseCommand(a[0])?.cmd !== 'yes') {
-          await shell.say('Okay, say your move again.');
+        const a = await input();
+        if (!isPlainYes(a[0])) {
+          // "No", or a correction: a move or command said instead of yes is taken as the new answer.
+          const c2 = parseCommand(a[0])?.cmd;
+          if ((c2 && c2 !== 'no') || (!c2 && parseMoveAlternatives(pos, a).type !== 'none')) carry = a;
+          else await shell.say('Okay, say your move again.');
           continue;
         }
       }
@@ -309,22 +550,141 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
     }
   };
 
-  const recordMoveEvents = (b: Board, a: ReturnType<typeof analyzeMove>): void => {
-    const hung = a.tags.includes('hung-piece') || a.tags.includes('allowed-mate');
-    addEvent('hanging', !hung, 6, hung ? `Move ${Math.floor(a.ply / 2) + 1} ${a.san}: ${a.note}` : undefined);
-    if (a.tags.includes('missed-capture') || a.tags.includes('missed-win')) {
-      b.rec.missedOpponentBlunders++;
-      addEvent('tactics', false, 4, `Move ${Math.floor(a.ply / 2) + 1} ${a.san}: ${a.note || `${a.bestSan} was winning`}`);
-    } else if (a.bestScore >= 250 && a.loss < 100) addEvent('tactics', true);
-    if (a.tags.includes('missed-mate')) addEvent('mates', false, 4, `Move ${Math.floor(a.ply / 2) + 1}: ${a.note}`);
-    else if (a.playedScore > 90000) addEvent('mates', true);
-    addEvent('memory', true);
-    if (multi) addEvent('multiboard', a.kind !== 'blunder', 6, a.kind === 'blunder' ? `Board ${b.n}, move ${Math.floor(a.ply / 2) + 1} ${a.san}: ${a.note}` : undefined);
+  const guardOn = strict === 'free' && data.settings.blunderGuard;
+
+  /** The user's turn on board b: ask for a move (again after a take-back), check it, play it, prepare the reply. */
+  const userTurn = async (b: Board): Promise<void> => {
+    let warnings = 0;
+    let carry: string[] | null = null;
+    for (;;) {
+      const got = await getMove(b, carry);
+      carry = null;
+      if (got === 'undone') {
+        warnings = 0;
+        continue;
+      }
+      if (got === 'resign') {
+        await finish(b, { winner: opp(b), reason: 'resign' });
+        return;
+      }
+      if (got === 'draw') {
+        await shell.say('Your opponent accepts the draw.');
+        await finish(b, { winner: null, reason: 'agreement' });
+        return;
+      }
+      let mv: Move = got;
+      awaiting = null;
+      touch();
+      let a = await think(() => analyzeMove(b.game.pos, mv, b.game.ply));
+      let warned = false;
+      if (guardOn && warnings < 2 && isGuardWorthy(a)) {
+        warnings++;
+        voice.beep('bad');
+        awaiting = b;
+        await shell.say(`Blunder check. ${blunderReason(b.game.pos, mv, a)} Say yes to play it anyway, or give another move.`, 'bad');
+        const ans = await input();
+        awaiting = null;
+        if (isPlainYes(ans[0])) warned = true;
+        else {
+          const other = parseCommand(ans[0]) ? null : parseMoveAlternatives(b.game.pos, ans);
+          if (other?.type !== 'move') {
+            carry = ans; // a command, "no", an illegal or unclear move: handled like any other answer
+            continue;
+          }
+          if (sameMove(other.move, mv)) warned = true;
+          else {
+            const m2 = other.move;
+            mv = m2;
+            a = await think(() => analyzeMove(b.game.pos, m2, b.game.ply));
+          }
+        }
+      }
+      // ----- the move is played -----
+      flushEvents(b); // the previous move can no longer be taken back
+      b.cleanMoves++;
+      b.events = moveEvents(a, { multi, board: b.n, contact: hasContact(b.game.pos, mv), cleanMoves: b.cleanMoves });
+      b.rec.analysis.push(a);
+      b.rec.missedOpponentBlunders = countMissed(b.rec.analysis);
+      b.lastAnalysis = a;
+      b.warnedMate = warned;
+      const pm = b.game.play(mv);
+      if (b.game.result) {
+        await finish(b, b.game.result);
+        return;
+      }
+      b.prevStreak = b.losingStreak;
+      if (botShouldResign(b, a)) {
+        await finish(b, { winner: b.user, reason: 'resign' });
+        return;
+      }
+      turn = (boards.indexOf(b) + 1) % nb;
+      checkpoint();
+      // Read the move back while the reply is being worked out.
+      const words = moveWords(pm.move, pm.san);
+      let spoken: Promise<void> = Promise.resolve();
+      if (data.settings.readBackMoves) spoken = shell.say(`${multi ? '' : 'You: '}${words}.`);
+      else shell.note(`You played ${words}`);
+      spoken.catch(() => undefined);
+      await think(() => computeBotReply(b));
+      await spoken;
+      return;
+    }
+  };
+
+  const playTurn = async (b: Board): Promise<void> => {
+    cur = b;
+    shell.setProgress(`${multi ? `Board ${b.n} of ${nb} · ` : ''}move ${b.game.pos.fullmove} · you are ${colorName(b.user)}`);
+    strip();
+    if (b.game.turn !== b.user) {
+      if (!multi && data.settings.botDelay) await shell.pause(500 + Math.random() * 1500);
+      if (!(await announceBotMove(b))) return;
+    } else {
+      // Game start as White, or a resumed game: say where we are.
+      b.lastAnnounce = announceFor(b);
+      await dropStale();
+      await shell.say(recap(b));
+    }
+    strip();
+    await userTurn(b);
+  };
+
+  const finalize = (): void => {
+    if (finalized) return;
+    for (const b of boards) {
+      flushEvents(b);
+      b.rec.sans = b.game.sans();
+    }
+    touch();
+    result.boards = boards.map((b) => ({ result: b.rec.result }));
+    result.points = points(boards);
+    result.debrief = debriefSentences(boards.map((b) => b.rec));
+    finalized = true;
+    data.active = null;
+    if (boards.some((b) => b.game.ply > 0)) {
+      const rec: GameRecord = {
+        id: uniqueGameId(
+          started,
+          data.games.map((g) => g.id),
+        ),
+        t: started,
+        level: launch.level,
+        boards: boards.map((b) => ({ ...b.rec })),
+        stepId,
+        durationMs: Math.round(elapsed),
+      };
+      data.games.push(rec);
+      markLastRecord(rec.id);
+    }
+    saveNow();
+    cur = null;
+    strip();
   };
 
   try {
     const lvlName = level.label;
-    if (multi) {
+    if (restored) {
+      await shell.say(resumeRecap(boards));
+    } else if (multi) {
       const colors = boards.every((b) => b.user === WHITE) ? 'You play White on every board.' : boards.every((b) => b.user !== WHITE) ? 'You play Black on every board.' : 'Colours alternate.';
       await shell.say([
         `Blindfold simul on ${nb} boards against ${lvlName} opponents. ${colors}`,
@@ -334,89 +694,31 @@ export async function runGame(shell: SessionShell, launch: Extract<Launch, { typ
     } else {
       await shell.say([`Blindfold game against a ${lvlName} opponent. You play ${colorName(boards[0].user)}.`, 'Say help at any time for commands. Good luck!']);
     }
-    for (const b of boards) if (b.user !== WHITE) computeBotReply(b);
+    tick = Date.now();
 
-    while (boards.some((b) => !b.done)) {
-      for (const b of boards) {
-        if (b.done) continue;
-        shell.setProgress(`${multi ? `Board ${b.n} of ${nb} · ` : ''}move ${b.game.pos.fullmove} · you are ${colorName(b.user)}`);
-        if (b.pending) {
-          if (!multi && data.settings.botDelay) await shell.pause(500 + Math.random() * 1500);
-          if (!(await announceBotMove(b))) continue;
-        } else {
-          b.lastAnnounce = `${prefix(b)}Your move.`;
-          await shell.say(b.lastAnnounce);
-        }
-        // User move (repeat after a take-back).
-        for (;;) {
-          const before = b.game.pos.clone();
-          const mv = await getMove(b);
-          if (mv === 'undone') continue;
-          if (mv === 'resign') {
-            await finish(b, { winner: (b.user ^ 1) as Color, reason: 'resign' });
-            break;
-          }
-          if (mv === 'draw') {
-            await shell.say('Your opponent accepts the draw.');
-            await finish(b, { winner: null, reason: 'agreement' });
-            break;
-          }
-          const a = analyzeMove(before, mv, b.game.ply);
-          b.rec.analysis.push(a);
-          recordMoveEvents(b, a);
-          const pm = b.game.play(mv);
-          if (b.game.result) {
-            await finish(b, b.game.result);
-            break;
-          }
-          if (botShouldResign(b)) {
-            await finish(b, { winner: b.user, reason: 'resign' });
-            break;
-          }
-          computeBotReply(b);
-          if (data.settings.readBackMoves) await shell.say(`${multi ? '' : 'You: '}${moveWords(pm.move, pm.san)}.`);
-          else shell.note(`You played ${moveWords(pm.move, pm.san)}`);
-          break;
-        }
-        save();
-      }
+    for (let i = turn; boards.some((b) => !b.done); i = (i + 1) % nb) {
+      if (!boards[i].done) await playTurn(boards[i]);
     }
-    // Summary
-    for (const b of boards) result.boards.push({ result: b.rec.result });
-    result.points = boards.reduce((s, b) => s + (b.rec.result === 'win' ? 1 : b.rec.result === 'draw' ? 0.5 : 0), 0);
+    finalize();
     if (multi) await shell.say(`The simul is over. You scored ${scoreWords(result.points)} out of ${nb}.`);
   } catch (e) {
     result.aborted = true;
-    for (const b of boards) {
-      b.rec.sans = b.game.sans();
-      if (!b.done) b.rec.result = 'unfinished';
+    shell.setBusy(false);
+    if (!finalized) {
+      if (boards.every((b) => b.done)) finalize(); // stopped during the last announcement: the game is complete
+      else {
+        // Left mid-game: keep the checkpoint so the game can be resumed. No game record yet.
+        for (const b of boards) flushEvents(b);
+        if (boards.some((b) => b.game.ply > 0)) checkpoint();
+        else {
+          data.active = null;
+          saveNow();
+        }
+      }
     }
-    result.boards = boards.map((b) => ({ result: b.rec.result }));
-    result.points = boards.reduce((s, b) => s + (b.rec.result === 'win' ? 1 : b.rec.result === 'draw' ? 0.5 : 0), 0);
-    saveRecord(boards, launch, stepId, started);
     throw e;
+  } finally {
+    shell.onResume = null;
   }
-  saveRecord(boards, launch, stepId, started);
   return result;
 }
-
-let lastRecordId = '';
-export function lastGameRecordId(): string {
-  return lastRecordId;
-}
-
-function saveRecord(boards: Board[], launch: Extract<Launch, { type: 'game' }>, stepId: string | undefined, started: number): void {
-  if (!boards.some((b) => b.game.ply > 0)) return;
-  const rec: GameRecord = {
-    id: 'g' + started.toString(36),
-    t: started,
-    level: launch.level,
-    boards: boards.map((b) => ({ ...b.rec, sans: b.game.sans() })),
-    stepId,
-    durationMs: Date.now() - started,
-  };
-  lastRecordId = rec.id;
-  data.games.push(rec);
-  save();
-}
-
