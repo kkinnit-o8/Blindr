@@ -117,7 +117,7 @@ export function speechify(text: string): string {
         return `${SAN_PIECE[p]}${origin} ${x ? (from.length === 2 ? 'takes on ' : 'takes ') : from.length === 2 ? 'to ' : ''}${to}${SAN_SUFFIX(suf)}`;
       })
       .replace(/\b([a-h])x([a-h][1-8])/g, '$1 takes $2')
-      .replace(/\b([a-h][18])=([QRBN])\b/g, (_, sq: string, p: string) => `${sq}, promotes to ${SAN_PIECE[p].toLowerCase()}`)
+      .replace(/\b([a-h][18])=([QRBN])([+#]?)(?![\w])/g, (_, sq: string, p: string, suf: string) => `${sq}, promotes to ${SAN_PIECE[p].toLowerCase()}${SAN_SUFFIX(suf)}`)
       .replace(/\b([a-h][1-8])([+#])(?![\w])/g, (_, sq: string, suf: string) => `${sq}${SAN_SUFFIX(suf)}`)
       // squares: e4 -> "E 4"
       .replace(/\b([a-h])([1-8])\b/g, (_, f: string, r: string) => `${fileSay(f)} ${r}`)

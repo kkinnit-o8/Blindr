@@ -598,7 +598,7 @@ export function parseMove(pos: Position, text: string): MoveParse {
   if (!c.length && intent.softFile) {
     const { fromFile: _f, softFile: _s, ...rest } = intent;
     const c2 = candidates(legal, rest);
-    if (c2.length || !pos.pieces(pos.turn).some((p) => pieceType(p.piece) === intent!.piece && fileOf(p.sq) === intent!.fromFile)) {
+    if (!pos.pieces(pos.turn).some((p) => pieceType(p.piece) === intent!.piece && fileOf(p.sq) === intent!.fromFile)) {
       intent = rest;
       c = c2;
     }
