@@ -315,7 +315,7 @@ function appCard(): HTMLElement {
         { kind: 'danger', size: 'small', icon: 'trash' },
       ),
     ),
-    h('p', { class: 'small faint about' }, 'Blindr works offline and never sends your games or voice anywhere. Speech recognition is done by your browser.'),
+    h('p', { class: 'small faint about' }, 'Blindr has no server: your games and progress never leave this device. Speech recognition is provided by your browser, and some browsers (Chrome, for one) process the audio online.'),
   );
 }
 
