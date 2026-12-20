@@ -46,10 +46,11 @@ function analysed(user: 0 | 1, sans: string[], extra: Partial<BoardRecord> = {})
 }
 
 describe('plain yes (resign / confirm / blunder check answers)', () => {
-  it('the old yes/no parser took moves with "check" as a yes', () => {
-    // These are the answers that used to resign the game or confirm the wrong move.
-    expect(parseYesNo('knight f7 check')).toBe(true);
-    expect(parseYesNo('no, bishop b5 check')).toBe(true);
+  it('a move that ends in "check" is not a yes', () => {
+    // These answers used to resign the game or confirm the wrong move.
+    expect(parseYesNo('knight f7 check')).not.toBe(true);
+    expect(isPlainYes('knight f7 check')).toBe(false);
+    expect(isPlainYes('no, bishop b5 check')).toBe(false);
   });
   it('accepts only a real confirmation', () => {
     for (const t of ['yes', 'Yes.', 'yeah', 'ok', 'confirm', 'yes please', 'play it', 'yes, play it anyway', 'do it']) expect(isPlainYes(t), t).toBe(true);

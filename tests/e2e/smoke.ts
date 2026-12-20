@@ -27,6 +27,10 @@ const send = async (text: string) => {
   await page.press('.sess-input', 'Enter');
 };
 const prompt = async () => (await page.textContent('.sess-prompt')) ?? '';
+const done = async () => {
+  await page.click('.result-actions button:has-text("Done")');
+  await page.waitForSelector('.session', { state: 'detached' });
+};
 const waitPromptChange = async (old: string) => {
   await page.waitForFunction((o: string) => document.querySelector('.sess-prompt')?.textContent !== o, old, { timeout: 15000 });
 };
@@ -53,7 +57,7 @@ const res1 = await page.textContent('.result');
 console.log('Step 1 result:', res1?.replace(/\s+/g, ' ').slice(0, 120));
 if (!res1?.includes('Step complete')) throw new Error('Step 1 not passed');
 await shot('03-result');
-await page.click('.result .btn.primary');
+await done();
 
 // ---- Step 2: diagonals ----
 await page.click('.next-card .btn.primary');
@@ -72,7 +76,7 @@ for (let i = 0; i < 20; i++) {
 }
 await page.waitForSelector('.result');
 console.log('Step 2 result:', (await page.textContent('.result'))?.replace(/\s+/g, ' ').slice(0, 80));
-await page.click('.result .btn.primary');
+await done();
 
 // ---- Step 3: knight ----
 await page.click('.next-card .btn.primary');
@@ -86,7 +90,7 @@ for (let i = 0; i < 12; i++) {
 }
 await page.waitForSelector('.result');
 console.log('Step 3 result:', (await page.textContent('.result'))?.replace(/\s+/g, ' ').slice(0, 80));
-await page.click('.result .btn.primary');
+await done();
 
 // ---- Practice: puzzles level 3, solved via the debug hook, plus one wrong + one illegal answer ----
 await page.goto(URL + '#/practice');
@@ -142,13 +146,13 @@ for (let i = 0; i < 10; i++) {
 }
 await page.waitForSelector('.result', { timeout: 20000 });
 console.log('Puzzles result:', (await page.textContent('.result'))?.replace(/\s+/g, ' ').slice(0, 100));
-await page.click('.result .btn.primary');
+await done();
 
 // ---- Practice: 2-board simul vs ~400, played with a depth-2 engine by typing moves ----
 await page.goto(URL + '#/practice');
-await page.waitForSelector('select');
-await page.selectOption('.form-grid label:has-text("Boards") select', '2');
-await page.selectOption('.form-grid label:has-text("Opponents") select', 'b400');
+await page.waitForSelector('#practice-level');
+await page.click('[role="radiogroup"][aria-label="Boards"] button:has-text("2")');
+await page.selectOption('#practice-level', 'b400');
 await page.click('text=Start game');
 await page.waitForSelector('.session');
 let moves = 0;
@@ -193,8 +197,11 @@ while (moves < 400) {
 await page.waitForSelector('.result', { timeout: 30000 });
 console.log(`Simul finished after ${moves} user moves:`, (await page.textContent('.result'))?.replace(/\s+/g, ' ').slice(0, 140));
 await shot('08-simul-result');
-await page.click('.result a.btn');
+await page.click('.result-actions button:has-text("Review")');
 await page.waitForSelector('.review');
+if (await page.$('.session')) throw new Error('Session view still open after going to the review');
+await page.keyboard.press('ArrowLeft');
+await page.click('.review >> text=Copy PGN');
 await shot('09-review');
 await page.goto(URL + '#/progress');
 await page.waitForSelector('.skills');
@@ -202,6 +209,83 @@ await shot('10-progress');
 await page.goto(URL + '#/settings');
 await page.waitForSelector('.setting');
 await shot('11-settings');
+
+// ---- Choices on the practice screen are remembered ----
+await page.goto(URL + '#/practice');
+await page.waitForSelector('#practice-level');
+if ((await page.inputValue('#practice-level')) !== 'b400') throw new Error('Opponent level was not remembered');
+if ((await page.getAttribute('[role="radiogroup"][aria-label="Boards"] button:has-text("2")', 'aria-checked')) !== 'true') throw new Error('Board count was not remembered');
+
+// ---- An interrupted game can be resumed, and Back leaves the session instead of the app ----
+await page.click('[role="radiogroup"][aria-label="Boards"] button:has-text("1")');
+await page.click('text=Start game');
+await page.waitForSelector('.session');
+await page.waitForFunction(() => /Your move/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 30000 });
+{
+  const old = await prompt();
+  await send('e4');
+  // The opponent's reply is announced as "Black: ...".
+  await page.waitForFunction((o: string) => /Your move|^Black: /.test(document.querySelector('.sess-prompt')?.textContent ?? '') && document.querySelector('.sess-prompt')?.textContent !== o, old, { timeout: 30000 });
+}
+// Pause and resume with the keyboard.
+await page.locator('.sess-main').click({ position: { x: 5, y: 5 } });
+await page.keyboard.press('p');
+await page.waitForSelector('.pause-card');
+await page.keyboard.press('Enter');
+await page.waitForSelector('.pause-card', { state: 'detached' });
+// Browser Back stops the session and shows the saved game.
+await page.goBack();
+await page.waitForSelector('.result');
+if (!(await page.textContent('.result'))?.includes('Game saved')) throw new Error('Stopped game was not offered for resuming: ' + (await page.textContent('.result')));
+await done();
+if (!page.url().includes('#/practice')) throw new Error('Leaving the session changed the page: ' + page.url());
+await page.goto(URL + '#/path');
+await page.waitForSelector('.banner:has-text("Unfinished")');
+await page.reload();
+await page.waitForSelector('.banner:has-text("Unfinished")');
+await page.click('.banner >> text=Resume');
+await page.waitForSelector('.session');
+await page.waitForFunction(() => (document.querySelector('.sess-prompt')?.textContent ?? '').length > 3, null, { timeout: 30000 });
+console.log('  resume recap:', await prompt());
+{
+  const fens = await page.evaluate(() => (window as unknown as { __blindrGame: { fens(): string[] } }).__blindrGame.fens());
+  if (!/ w /.test(fens[0]) || fens[0].startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP')) throw new Error('Resumed game lost its moves: ' + fens[0]);
+}
+await page.keyboard.press('Escape');
+await page.waitForSelector('.result');
+await page.click('.result-actions button:has-text("Discard")');
+await page.waitForSelector('.session', { state: 'detached' });
+if (await page.$('.banner:has-text("Unfinished")')) throw new Error('Discarded game is still offered');
+
+// ---- A 60 second sprint starts and counts answers ----
+await page.goto(URL + '#/practice');
+await page.click('.drill:has-text("Square colours") >> text=Sprint');
+await page.waitForSelector('.session');
+for (let i = 0; i < 3; i++) {
+  await page.waitForFunction(() => /^[a-h][1-8]\?$/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 15000 });
+  const p = await prompt();
+  await send(isLightSquare(parseSq(p.slice(0, 2))) ? 'light' : 'dark');
+  await page.waitForFunction((o: string) => document.querySelector('.sess-prompt')?.textContent !== o, p, { timeout: 15000 });
+}
+await page.click('[aria-label="Stop the session"]');
+await page.waitForSelector('.result');
+console.log('Sprint stopped:', (await page.textContent('.result'))?.replace(/\s+/g, ' ').slice(0, 90));
+await done();
+
+// ---- Laptop layout: sidebar navigation and keyboard shortcuts ----
+await page.setViewportSize({ width: 1440, height: 900 });
+await page.goto(URL + '#/path');
+await page.waitForSelector('.tabs .tab[aria-current="page"]');
+await page.keyboard.press('3');
+await page.waitForSelector('.screen.progress');
+if (!(await page.title()).startsWith('Progress')) throw new Error('Document title not updated: ' + (await page.title()));
+await page.keyboard.press('4');
+await page.waitForSelector('.screen.settings');
+await page.click('[role="radiogroup"][aria-label="Theme"] button:has-text("Light")');
+if ((await page.getAttribute('html', 'data-theme')) !== 'light') throw new Error('Light theme was not applied');
+await shot('12-settings-light-desktop');
+await page.goto(URL + '#/review/does-not-exist');
+await page.waitForSelector('text=Game not found');
 
 await browser.close();
 if (errors.length) {

@@ -37,12 +37,12 @@ export function pathScreen(): HTMLElement {
       banner(
         'play',
         `Unfinished: ${act.title}`,
-        `${act.detail}. Saved automatically, so you can carry on where you stopped.`,
+        `${act.detail}. Carry on where you stopped.`,
         [
           button(
             'Discard',
             async () => {
-              if (!(await confirmDialog('Discard this game?', 'The unfinished game is removed and does not count anywhere.', 'Discard', true))) return;
+              if (!(await confirmDialog('Discard this game?', 'It can no longer be resumed. The moves so far stay in your game history as an unfinished game.', 'Discard', true))) return;
               dropActive();
               save();
               rerender();

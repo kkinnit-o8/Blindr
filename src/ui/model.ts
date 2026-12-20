@@ -4,11 +4,11 @@ import { data } from '../store.ts';
 import type { AreaId } from '../store.ts';
 import { STEPS } from '../training/path.ts';
 import type { Step } from '../training/path.ts';
-import { EXERCISES } from '../training/exercises.ts';
+import { EXERCISE_ORDER } from '../training/exercises.ts';
 import type { ExerciseId } from '../training/exercises.ts';
 import { areaScores } from '../training/weakness.ts';
 import { BANK } from '../training/puzzles.ts';
-import { botLevel } from '../chess/bot.ts';
+import { describeActive, discardActive } from './session/gamestate.ts';
 
 export function coreSteps(): Step[] {
   return STEPS.filter((s) => !(s as Step & { bonus?: boolean }).bonus);
@@ -75,7 +75,7 @@ export function mistakesOpen(): number {
 }
 
 export function drillOrder(): ExerciseId[] {
-  return Object.keys(EXERCISES) as ExerciseId[];
+  return EXERCISE_ORDER;
 }
 
 export interface ActiveInfo {
@@ -83,18 +83,18 @@ export interface ActiveInfo {
   detail: string;
 }
 
+/** The checkpointed game or simul that can be resumed, if any. */
 export function activeInfo(): ActiveInfo | null {
   const a = data.active;
-  if (!a || !a.boards.length) return null;
-  const n = a.boards.length;
-  const moves = a.boards.reduce((s, b) => s + Math.ceil(b.rec.sans.length / 2), 0);
-  const open = a.boards.filter((b) => !b.done).length;
-  return {
-    title: n > 1 ? `${n}-board simul vs ${botLevel(a.launch.level).label}` : `Game vs ${botLevel(a.launch.level).label}`,
-    detail: n > 1 ? `${open} of ${n} boards still running · ${moves} moves played` : `${moves} moves played`,
-  };
+  if (!a || !a.boards.length || a.boards.every((b) => b.done)) return null;
+  try {
+    return describeActive(a);
+  } catch {
+    return null;
+  }
 }
 
+/** Give up the unfinished game: it moves to the game history as unfinished. */
 export function dropActive(): void {
-  data.active = null;
+  discardActive();
 }

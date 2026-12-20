@@ -146,7 +146,7 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   const speak: string[] = [];
   if (aborted) {
     if (failure) content.append(hero('alert', 'fail', title, 'Something went wrong', `The session stopped unexpectedly (${failure}). Your earlier progress is safe.`));
-    else if (saved) content.append(hero('pause', 'neutral', title, 'Game saved', `${saved.detail}. Pick it up again whenever you like; nothing is lost.`));
+    else if (saved) content.append(hero('pause', 'neutral', title, 'Game saved', 'Pick it up again whenever you like from the home screen; nothing is lost.'));
     else content.append(hero('flag', 'neutral', title, launch.type === 'game' ? 'Game stopped' : 'Session stopped', step ? 'Unfinished attempts do not count towards the step.' : 'What you did so far is saved in your stats.'));
   } else if (res) {
     if (step) {
