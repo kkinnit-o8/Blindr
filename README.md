@@ -51,6 +51,17 @@ is pinned". In practice games an optional **blunder guard** asks "are you sure?"
 move that hangs a piece. After the game you hear a short debrief, and the result screen
 can be driven by voice ("again", "review", "done").
 
+### Plane mode
+**Practice → Plane mode** is for playing without internet and without talking. Type your
+moves in notation (`Nf3`, `exd5`, `O-O`, `e8=Q`); the reply is spoken and shown in
+notation. **Show board** opens the board and keeps it open until you hide it; each position
+you look at counts as one peek. The speaker button turns the sound off, and the microphone
+is never used. Capital letters are taken literally (`Bxc3` is the bishop,
+`bxc3` the pawn), and lower case works where it is clear (`nf3`).
+
+The card says **"Saved on this device"** once the app can be opened offline. On iPhone, the
+Home Screen app keeps its own copy, so open it once while online before you fly.
+
 ### Drills
 Square colours · Diagonals · Knight jumps · Is it check? · Position memory · Follow the
 moves · Two-board tracking · Line of sight · Crossing lines · Knight neighbours.
@@ -163,6 +174,8 @@ Added in the "Nocturne" overhaul:
   launch screens, app shortcuts, protected storage, share-sheet backups, keyboard
   shortcuts.
 - Many fixes to the spoken-move parser and to speech handling on iOS.
+
+Added since: **Plane mode**, typed games that work offline.
 
 Considered and left out:
 

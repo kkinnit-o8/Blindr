@@ -9,6 +9,8 @@ import type { GameColor } from '../../store.ts';
 import { h } from '../dom.ts';
 import type { Child } from '../dom.ts';
 import { startSession } from '../session/run.ts';
+import { isIOS, isStandalone } from '../install.ts';
+import { watchOffline } from '../offline.ts';
 import { icon } from '../icons.ts';
 import type { IconName } from '../icons.ts';
 import { pill, segmented, switchInput } from '../kit.ts';
@@ -98,6 +100,8 @@ export function practiceScreen(): HTMLElement {
       ),
     ),
   );
+
+  left.append(planeCard());
 
   // ----- drills -----
   const drills = h('div', { class: 'drills' });
@@ -207,6 +211,90 @@ export function practiceScreen(): HTMLElement {
     ),
   );
   return root;
+}
+
+const COLORS: { value: GameColor; label: string }[] = [
+  { value: 'white', label: 'White' },
+  { value: 'black', label: 'Black' },
+  { value: 'random', label: 'Random' },
+];
+
+/** Plane mode: type moves in notation, hear and see the reply, open the board when needed. Works offline. */
+function planeCard(): HTMLElement {
+  const prefs = data.settings.practice.plane;
+  const status = h('p', { class: 'offline-state small muted', role: 'status' }, icon('clock', 16), h('span', {}, 'Checking offline storage…'));
+  const card = h(
+    'section',
+    { class: 'card plane-card' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Plane mode'), icon('plane', 22)),
+    h('p', { class: 'muted' }, 'Type your moves in notation (Nf3, exd5, O-O). You hear and see every reply, and you can open the board whenever you need it. No microphone, no internet.'),
+    h(
+      'div',
+      { class: 'form-grid' },
+      field(
+        'Boards',
+        segmented(
+          'Plane mode boards',
+          [1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) })),
+          String(prefs.boards),
+          (v) => {
+            prefs.boards = Number(v);
+            save();
+          },
+          true,
+        ),
+      ),
+      h(
+        'div',
+        { class: 'field' },
+        h('label', { class: 'field-label', for: 'plane-level' }, 'Opponents'),
+        h(
+          'select',
+          {
+            id: 'plane-level',
+            onchange: (e: Event) => {
+              prefs.level = (e.target as HTMLSelectElement).value;
+              save();
+            },
+          },
+          ...BOT_LEVELS.map((l) => h('option', { value: l.id, selected: l.id === prefs.level }, l.label)),
+        ),
+      ),
+      field(
+        'Your colour',
+        segmented<GameColor>(
+          'Plane mode colour',
+          COLORS,
+          prefs.color,
+          (v) => {
+            prefs.color = v;
+            save();
+          },
+          true,
+        ),
+        'wide',
+      ),
+    ),
+    status,
+    h(
+      'button',
+      {
+        class: 'btn primary big',
+        type: 'button',
+        onclick: () => void startSession({ type: 'game', boards: prefs.boards, level: prefs.level, color: prefs.color, strict: 'free', typed: true }),
+      },
+      icon('plane', 18),
+      'Start plane mode',
+    ),
+  );
+  watchOffline(card, (s) => {
+    const homeScreen = isIOS() && !isStandalone() ? ' If you use the Home Screen app, open it once while online too: it keeps its own copy.' : '';
+    const text =
+      s === 'ready' ? `Saved on this device. Works without internet.${homeScreen}` : s === 'pending' ? 'Not saved for offline use yet. Keep the app open and online for a moment.' : 'This browser cannot save the app for offline use.';
+    status.className = `offline-state small ${s === 'ready' ? 'good' : 'muted'}`;
+    status.replaceChildren(icon(s === 'ready' ? 'check' : s === 'pending' ? 'download' : 'wifiOff', 16), h('span', {}, text));
+  });
+  return card;
 }
 
 function field(label: string, control: HTMLElement, cls = ''): HTMLElement {

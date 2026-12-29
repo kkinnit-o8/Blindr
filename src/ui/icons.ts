@@ -36,6 +36,8 @@ const P: Record<string, string> = {
   bolt: '<path d="M13 3L5.500 13.500H11L10 21l8-11h-5.500z"/>',
   copy: '<rect x="8.500" y="8.500" width="11" height="11" rx="2.200"/><path d="M15.500 5.500v-.300A1.700 1.700 0 0 0 13.800 3.500H6.200A1.700 1.700 0 0 0 4.500 5.200v7.600a1.700 1.700 0 0 0 1.700 1.700h.300"/>',
   volume: '<path d="M4.500 9.500v5h3l4.500 4V5.500l-4.500 4z"/><path d="M15.500 9a4 4 0 0 1 0 6"/><path d="M17.800 6.500a7.500 7.500 0 0 1 0 11"/>',
+  plane: '<path d="M21 15.500v-2l-7.500-4.700V4a1.500 1.500 0 0 0-3 0v4.800L3 13.500v2l7.500-2.300v4.600L8.500 19.300V21l3.500-1 3.500 1v-1.700l-2-1.500v-4.600z"/>',
+  volumeOff: '<path d="M4.500 9.500v5h3l4.500 4V5.500l-4.500 4z"/><path d="M16 9.500l5 5M21 9.500l-5 5"/>',
   undo: '<path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.500 5.500 0 0 1 0 11H9"/>',
   flag: '<path d="M6 21V4"/><path d="M6 5h11l-2 3.500 2 3.500H6"/>',
   board: '<rect x="4" y="4" width="16" height="16" rx="2.500"/><path d="M4 12h16M12 4v16"/><path d="M4 4h8v8H4zM12 12h8v8h-8z" fill="currentColor" stroke="none" opacity=".28"/>',
@@ -53,7 +55,7 @@ const P: Record<string, string> = {
 export type IconName =
   | 'path' | 'practice' | 'progress' | 'settings' | 'mic' | 'micOff' | 'play' | 'pause' | 'close' | 'check' | 'lock' | 'flame'
   | 'chevronRight' | 'chevronLeft' | 'first' | 'last' | 'eye' | 'eyeOff' | 'keyboard' | 'download' | 'upload' | 'share' | 'trash'
-  | 'info' | 'alert' | 'sun' | 'moon' | 'auto' | 'repeat' | 'help' | 'clock' | 'trophy' | 'bolt' | 'copy' | 'volume' | 'undo' | 'flag'
+  | 'info' | 'alert' | 'sun' | 'moon' | 'auto' | 'repeat' | 'help' | 'clock' | 'trophy' | 'bolt' | 'copy' | 'volume' | 'volumeOff' | 'plane' | 'undo' | 'flag'
   | 'board' | 'puzzle' | 'install' | 'wifiOff' | 'shield' | 'swords' | 'list' | 'calendar' | 'target' | 'external';
 
 const NS = 'http://www.w3.org/2000/svg';

@@ -40,6 +40,7 @@ export function launchTitle(l: Launch): string {
     return `${l.source === 'game' ? 'Game puzzles' : 'Blindfold puzzles'}${names.length === 1 ? ` · ${names[0]}` : ''}`;
   }
   const g = l.resume && data.active ? data.active.launch : l;
+  if (g.typed) return `Plane mode${g.boards > 1 ? ` · ${g.boards} boards` : ''} vs ${botLevel(g.level).label}`;
   return g.boards > 1 ? `${g.boards}-board simul vs ${botLevel(g.level).label}` : `Blindfold game vs ${botLevel(g.level).label}`;
 }
 
@@ -86,7 +87,7 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   voice.unlock();
   const step: Step | undefined = stepId ? STEPS.find((s) => s.id === stepId) : undefined;
   const title = step ? step.title : launchTitle(launch);
-  const shell = new SessionShell(title);
+  const shell = new SessionShell(title, { typed: launch.type === 'game' && launch.typed });
   active = shell;
   const prevRecord = lastGameRecordId();
   let res: SessionResult | null = null;
@@ -212,7 +213,7 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
     else actions.append(btn('Done', () => close(), true));
   }
   content.append(actions);
-  const voiceOk = data.settings.voiceEnabled && voice.sttSupported && !voice.sttBlocked && data.settings.handsFree;
+  const voiceOk = !(launch.type === 'game' && launch.typed) && data.settings.voiceEnabled && voice.sttSupported && !voice.sttBlocked && data.settings.handsFree;
   if (voiceOk && !failure) content.append(h('p', { class: 'small faint result-voice' }, icon('mic', 14), ` Say "again"${review ? ', "review"' : ''}${goNext ? ', "next"' : ''} or "done".`));
 
   shell.showResult(content);

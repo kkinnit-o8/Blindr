@@ -855,3 +855,16 @@ label.setting {
   font-size: var(--text-lg);
   margin-top: var(--sp-2);
 }
+
+.offline-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.offline-state svg {
+  flex: none;
+  margin-top: 2px;
+}
+.offline-state.good svg {
+  color: var(--good);
+}

@@ -80,6 +80,10 @@ class VoiceIO {
   lastHeard = '';
   /** While true nothing is spoken and the microphone stays off; see setPaused(). */
   paused = false;
+  /** Typed sessions (plane mode): the microphone is never opened and only on-device voices are used. */
+  typedOnly = false;
+  /** Overrides the "voice" setting for the current session; null = follow the setting. */
+  soundOverride: boolean | null = null;
 
   private waiter: Waiter | null = null;
   private buffered: { alts: string[]; t: number } | null = null;
@@ -128,6 +132,18 @@ class VoiceIO {
 
   get waiting(): boolean {
     return !!this.waiter;
+  }
+
+  /** Is speech switched on right now? */
+  get soundOn(): boolean {
+    return this.soundOverride ?? data.settings.voiceEnabled;
+  }
+
+  /** Turn speech on or off for this session only (stops what is being said). */
+  setSound(on: boolean): void {
+    this.soundOverride = on;
+    if (!on) this.cancelSpeech();
+    this.emit();
   }
 
   onChange(fn: () => void): () => void {
@@ -213,8 +229,14 @@ class VoiceIO {
   }
 
   private pickVoice(): SpeechSynthesisVoice | null {
-    const vs = this.voices();
+    let vs = this.voices();
     if (!vs.length) return null;
+    // Chrome's "Google" voices are streamed from the internet and stay silent offline.
+    if (this.typedOnly || navigator.onLine === false) {
+      const lang2 = data.settings.lang.toLowerCase().slice(0, 2);
+      const local = vs.filter((v) => v.localService);
+      if (local.some((v) => (v.lang || '').toLowerCase().startsWith(lang2))) vs = local;
+    }
     const chosen = vs.find((v) => v.voiceURI === data.settings.voiceURI);
     if (chosen) return chosen;
     const norm = (v: SpeechSynthesisVoice) => (v.lang || '').toLowerCase().replace('_', '-');
@@ -252,7 +274,7 @@ class VoiceIO {
     const gen = this.abortGen;
     if (this.paused) await new Promise<void>((resolve) => this.pauseWaiters.push(resolve));
     if (gen !== this.abortGen) return;
-    if (!data.settings.voiceEnabled || !this.ttsSupported) return;
+    if (!this.soundOn || !this.ttsSupported) return;
     const token = this.speakToken;
     this.activeSpeaks++;
     this.speaking = true;
@@ -387,7 +409,7 @@ class VoiceIO {
 
   /** Short, quiet cues: soft sine notes with a gentle attack and a long release. */
   beep(kind: Earcon): void {
-    if (!data.settings.sounds || this.hidden) return;
+    if (!data.settings.sounds || this.soundOverride === false || this.hidden) return;
     const ctx = this.ensureAudio();
     if (!ctx) return;
     if (ctx.state !== 'running') this.resumeAudio();
@@ -507,7 +529,7 @@ class VoiceIO {
 
   /** Push-to-talk: listen for one utterance now. */
   listenOnce(): void {
-    if (this.paused) return;
+    if (this.paused || this.typedOnly) return;
     this.sttBlocked = false;
     this.consecutiveErrors = 0;
     this.quickEnds = 0;
@@ -522,7 +544,7 @@ class VoiceIO {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
-    if (!this.waiter || !this.sttSupported || this.sttBlocked) return;
+    if (!this.waiter || !this.sttSupported || this.sttBlocked || this.typedOnly) return;
     if (this.paused || this.hidden) return;
     if (this.speaking && !data.settings.listenWhileSpeaking) return;
     if (!this.micOn && !this.pttRequested) return;

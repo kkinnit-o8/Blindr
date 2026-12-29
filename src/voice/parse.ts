@@ -21,6 +21,7 @@ import {
   pieceColor,
   pieceType,
   rankOf,
+  sameMove,
   sq0x88,
   sqName,
 } from '../chess/board.ts';
@@ -579,6 +580,82 @@ function parseTypedNotation(pos: Position, legal: Move[], text: string): Move | 
     if (m) return m;
   }
   return looseNotation(legal, t);
+}
+
+/** "12... Nf6!" -> "Nf6", "0-0" -> "O-O", "exd6 e.p." -> "exd6". */
+function cleanNotation(text: string): string {
+  return text
+    .trim()
+    .replace(/^\d+\s*(\.+|…)\s*/, '')
+    .replace(/\s*e\.?p\.?$/i, '')
+    .replace(/[+#!?\s]+/g, '')
+    .replace(/[×:]/g, 'x')
+    .replace(/[–—]/g, '-');
+}
+
+const NOTATION = /^([NBRQKnrqk]?)([a-h]?)([1-8]?)[x-]?([a-h])([1-8])(?:=?\(?([NBRQnbrq])\)?)?$/;
+const CASTLE_NOTATION = /^[o0]-?[o0](-?[o0])?$/i;
+
+/** Does this look like written notation (rather than a command or spoken words)? */
+export function isNotation(text: string): boolean {
+  const t = cleanNotation(text);
+  return CASTLE_NOTATION.test(t) || NOTATION.test(t) || NOTATION.test(t.replace(/^b/, 'B'));
+}
+
+/**
+ * A move typed in notation. Unlike speech, the letters are taken literally: "Bxc3" is always the
+ * bishop, "d5" is a push and never a capture, and "bc4" that could be a pawn or a bishop is asked
+ * about. Anything that is not notation ("knight f3") goes through the spoken-move parser.
+ */
+export function parseTypedMove(pos: Position, text: string): MoveParse {
+  const t = cleanNotation(text);
+  const legal = pos.legalMoves();
+  const castle = t.match(CASTLE_NOTATION);
+  const readings: MoveIntent[] = [];
+  if (castle) readings.push({ castle: castle[1] ? 'q' : 'k' });
+  else {
+    const read = (m: RegExpMatchArray | null): void => {
+      if (!m) return;
+      const intent: MoveIntent = { to: sq0x88(m[4].charCodeAt(0) - 97, Number(m[5]) - 1) };
+      const file = m[2] ? m[2].charCodeAt(0) - 97 : undefined;
+      const rank = m[3] ? Number(m[3]) - 1 : undefined;
+      if (m[1]) intent.piece = LETTER_PIECE[m[1].toLowerCase()];
+      if (file !== undefined && rank !== undefined) intent.from = sq0x88(file, rank);
+      else {
+        if (file !== undefined) intent.fromFile = file;
+        if (rank !== undefined) intent.fromRank = rank;
+      }
+      if (t.includes('x')) intent.capture = true;
+      if (m[6]) intent.promo = LETTER_PIECE[m[6].toLowerCase()];
+      readings.push(intent);
+    };
+    // A small "b" is the b file or a bishop; every other letter is unambiguous.
+    read(t.match(NOTATION));
+    if (t[0] === 'b' && readings[0]?.from === undefined) read(('B' + t.slice(1)).match(NOTATION));
+  }
+  if (!readings.length) return parseMove(pos, text);
+
+  const plainPawn = (i: MoveIntent): boolean => !i.castle && i.piece === undefined && i.from === undefined && i.fromFile === undefined;
+  const found: Move[] = [];
+  for (const i of readings)
+    for (const m of candidates(legal, i)) {
+      if (plainPawn(i) && !i.capture && m.captured) continue;
+      if (!found.some((x) => sameMove(x, m))) found.push(m);
+    }
+  if (found.length === 1) return { type: 'move', move: found[0] };
+  if (found.length > 1) {
+    const sans = found.map((m) => pos.san(m, legal).replace(/[+#]/g, ''));
+    const exact = sans.indexOf(t); // "bxc3" written in full is the pawn, even when Bxc3 is possible too
+    if (exact >= 0) return { type: 'move', move: found[exact] };
+    return { type: 'ambiguous', moves: found, message: `Which one: ${sans.join(' or ')}?` };
+  }
+  // Explain the reading that fits a piece that is actually there.
+  const own = pos.pieces(pos.turn);
+  const fits = (i: MoveIntent): boolean => i.castle !== undefined || i.from !== undefined || own.some((p) => pieceType(p.piece) === (i.piece ?? PAWN) && (i.fromFile === undefined || fileOf(p.sq) === i.fromFile));
+  const intent = readings.find((i) => fits(i) && explainIllegal(pos, i).reason !== 'geometry') ?? readings.find(fits) ?? readings[0];
+  if (intent.promo !== undefined && candidates(legal, { ...intent, promo: undefined }).some((m) => !m.promo))
+    return { type: 'illegal', intent, reason: 'geometry', piece: PAWN, message: `Illegal: that move to ${sqName(intent.to!)} is not a promotion.` };
+  return { type: 'illegal', intent, ...explainIllegal(pos, intent) };
 }
 
 const exampleFor = (m: Move): string => {

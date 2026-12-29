@@ -18,6 +18,19 @@ export interface Chip {
   title?: string;
 }
 
+/** The latest move, shown large in typed sessions (plane mode). */
+export interface MoveCard {
+  who: string;
+  /** e.g. "12… Nf6"; empty before the first move */
+  san: string;
+}
+
+/** What to show instead of the spoken words (typed sessions show notation). */
+export interface Shown {
+  prompt?: string;
+  log?: string;
+}
+
 export interface BoardStatus {
   n: number;
   /** e.g. "move 12" */
@@ -74,8 +87,19 @@ export class SessionShell {
   private closed = false;
   private pieceColorSel: 'white' | 'black' = 'white';
   private readonly listeners: [EventTarget, string, EventListener][] = [];
+  private readonly typed: boolean;
+  private moveEl: HTMLElement;
+  private soundBtn: HTMLButtonElement;
+  private boardToggleEl: HTMLButtonElement | null = null;
+  private padOpen = false;
 
-  constructor(title: string) {
+  /** `typed`: plane mode - no microphone, notation instead of words, and an on/off button for the sound. */
+  constructor(title: string, opts: { typed?: boolean } = {}) {
+    this.typed = !!opts.typed;
+    voice.typedOnly = this.typed;
+    voice.soundOverride = this.typed ? data.settings.practice.plane.sound : null;
+    this.moveEl = h('div', { class: 'sess-move hidden' });
+    this.soundBtn = h('button', { class: 'icon-btn', type: 'button', onclick: () => this.toggleSound() });
     this.titleEl = h('div', { class: 'sess-title' }, title);
     this.progressEl = h('div', { class: 'sess-progress' });
     this.promptEl = h('div', { class: 'sess-prompt', 'aria-live': 'polite' });
@@ -92,7 +116,7 @@ export class SessionShell {
       class: 'sess-input',
       type: 'text',
       'aria-label': 'Type your answer or a command',
-      placeholder: voice.sttSupported ? 'Speak, or type (Nf3, knight f3, repeat)' : 'Type here (Nf3, knight f3, repeat)',
+      placeholder: this.typed ? 'Nf3, exd5, O-O, e8=Q' : voice.sttSupported ? 'Speak, or type (Nf3, knight f3, repeat)' : 'Type here (Nf3, knight f3, repeat)',
       autocomplete: 'off',
       autocapitalize: 'off',
       autocorrect: 'off',
@@ -109,26 +133,27 @@ export class SessionShell {
           if (!v) return;
           this.inputEl.value = '';
           voice.submit(v);
+          if (this.typed) this.inputEl.focus(); // keep the keyboard up after tapping Send
         },
       },
       this.inputEl,
-      h('button', { class: 'btn', type: 'submit' }, 'Send'),
+      h('button', { class: `btn ${this.typed ? 'primary' : ''}`, type: 'submit' }, this.typed ? 'Play' : 'Send'),
     );
-    this.mainEl = h('div', { class: 'sess-main' }, this.promptEl, this.boardEl, this.heardEl, this.logEl);
-    this.footEl = h('footer', { class: 'sess-foot' }, this.padEl, this.chipsEl, h('div', { class: 'sess-inputrow' }, this.micBtn, form));
+    this.mainEl = h('div', { class: 'sess-main' }, this.moveEl, this.promptEl, this.boardEl, this.heardEl, this.logEl);
+    this.footEl = h('footer', { class: 'sess-foot' }, this.padEl, this.chipsEl, h('div', { class: 'sess-inputrow' }, this.typed ? null : this.micBtn, form));
     this.overlayEl = h('div', { class: 'sess-overlay hidden' });
     this.darkStatus = h('div', { class: 'dark-status' });
     this.darkEl = this.buildDark();
     this.root = h(
       'div',
-      { class: 'session', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      { class: `session ${this.typed ? 'typed' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h(
         'header',
         { class: 'sess-head' },
         h('button', { class: 'icon-btn', type: 'button', title: 'Stop (Esc)', 'aria-label': 'Stop the session', onclick: () => this.requestExit() }, icon('close')),
         h('div', { class: 'sess-head-text' }, this.titleEl, this.progressEl),
         this.statusEl,
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Eyes closed mode', title: 'Eyes closed: black screen, tap anywhere to talk', onclick: () => this.setEyesClosed(true) }, icon('eyeOff')),
+        this.typed ? this.soundBtn : h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Eyes closed mode', title: 'Eyes closed: black screen, tap anywhere to talk', onclick: () => this.setEyesClosed(true) }, icon('eyeOff')),
         this.pauseBtn,
       ),
       this.stripEl,
@@ -152,6 +177,7 @@ export class SessionShell {
         // Keep the whole session above the on-screen keyboard.
         this.root.style.height = `${vv.height}px`;
         this.root.style.top = `${vv.offsetTop}px`;
+        this.root.style.setProperty('--sess-h', `${vv.height}px`);
       };
       this.on(vv, 'resize', fit);
       this.on(vv, 'scroll', fit);
@@ -171,7 +197,56 @@ export class SessionShell {
     }
     this.renderStatus();
     void this.requestWakeLock();
-    if (data.settings.eyesClosed) this.setEyesClosed(true);
+    if (this.typed) {
+      this.renderSound();
+      this.inputEl.focus(); // still inside the click that started the session, so iOS opens the keyboard
+    } else if (data.settings.eyesClosed) this.setEyesClosed(true);
+  }
+
+  // ---------- typed sessions (plane mode) ----------
+
+  private toggleSound(): void {
+    const on = !voice.soundOn;
+    data.settings.practice.plane.sound = on;
+    save();
+    voice.setSound(on);
+    this.renderSound();
+  }
+
+  private renderSound(): void {
+    const on = voice.soundOn;
+    const label = on ? 'Turn the sound off' : 'Turn the sound on';
+    clear(this.soundBtn);
+    this.soundBtn.append(icon(on ? 'volume' : 'volumeOff'));
+    this.soundBtn.setAttribute('aria-label', label);
+    this.soundBtn.title = label;
+  }
+
+  /** Show the latest move in large notation above the prompt (null hides it). */
+  setMove(m: MoveCard | null): void {
+    clear(this.moveEl);
+    this.moveEl.classList.toggle('hidden', !m);
+    if (m) this.moveEl.append(h('div', { class: 'eyebrow' }, m.who), h('div', { class: 'sess-move-san' }, m.san));
+  }
+
+  /** The prompt without speech (typed sessions). */
+  setPrompt(text: string): void {
+    this.promptEl.textContent = text;
+    this.promptEl.className = 'sess-prompt prompt-app';
+  }
+
+  /** Add the "Show board" button in front of the command chips. */
+  addBoardToggle(fn: () => void): void {
+    this.boardToggleEl = h('button', { type: 'button', class: 'chip board-toggle', onclick: fn });
+    this.chipsEl.prepend(this.boardToggleEl);
+    this.markBoardToggle(false);
+  }
+
+  markBoardToggle(on: boolean): void {
+    if (!this.boardToggleEl) return;
+    clear(this.boardToggleEl);
+    this.boardToggleEl.append(icon(on ? 'eyeOff' : 'eye', 16), on ? 'Hide board' : 'Show board');
+    this.boardToggleEl.setAttribute('aria-pressed', String(on));
   }
 
   private on(target: EventTarget, type: string, fn: EventListener): void {
@@ -243,7 +318,7 @@ export class SessionShell {
   // ---------- microphone ----------
 
   private talk(): void {
-    if (!voice.sttSupported) return;
+    if (!voice.sttSupported || this.typed) return;
     if (data.settings.handsFree) {
       if (!voice.micOn) voice.setMic(true);
     } else voice.listenOnce();
@@ -270,7 +345,8 @@ export class SessionShell {
     } else if (voice.listening) {
       s = 'Listening…';
       cls = 'listening';
-    } else if (!voice.sttSupported) s = 'Type to answer';
+    } else if (this.typed) s = '';
+    else if (!voice.sttSupported) s = 'Type to answer';
     else if (voice.sttBlocked) {
       s = 'Mic unavailable';
       cls = 'error';
@@ -395,6 +471,7 @@ export class SessionShell {
     this.resumeWaiters = [];
     waiters.forEach((w) => w());
     if (this.eyesClosed) (this.darkEl.querySelector('.dark-surface') as HTMLElement).focus();
+    if (this.typed && !this.finished && !this.aborted) this.inputEl.focus();
   }
 
   /** Pause from the button, a key, or the app going to the background; recaps via `onResume` afterwards. */
@@ -477,7 +554,7 @@ export class SessionShell {
       this.pendingLog = { text, kind };
       return;
     }
-    if (!data.settings.showText && kind === 'app') return;
+    if (!data.settings.showText && !this.typed && kind === 'app') return;
     this.logEl.prepend(h('div', { class: `log-line log-${kind}` }, text));
     while (this.logEl.childElementCount > 40) this.logEl.lastElementChild?.remove();
   }
@@ -488,14 +565,16 @@ export class SessionShell {
   }
 
   /** Speak (and show) text. Throws AbortError if the session was closed. */
-  async say(text: string | string[], kind: 'app' | 'good' | 'bad' = 'app'): Promise<void> {
+  async say(text: string | string[], kind: 'app' | 'good' | 'bad' = 'app', as: Shown = {}): Promise<void> {
     if (this.aborted) throw new AbortError();
     if (this.paused) await this.waitWhilePaused();
     const parts = Array.isArray(text) ? text : [text];
     const shown = parts.join(' ');
-    this.promptEl.textContent = data.settings.showText ? shown : '•••';
+    this.promptEl.textContent = as.prompt ?? (data.settings.showText || this.typed ? shown : '•••');
     this.promptEl.className = `sess-prompt prompt-${kind}`;
-    this.logLine(shown, kind, true);
+    if (as.log !== undefined) {
+      if (as.log) this.logLine(as.log, kind);
+    } else this.logLine(shown, kind, true);
     await voice.speak(parts);
     if (this.aborted) throw new AbortError();
   }
@@ -664,7 +743,7 @@ export class SessionShell {
         'primary',
       ),
     );
-    return h('details', { class: 'movepad' }, h('summary', {}, icon('keyboard', 16), 'Move keypad'), h('div', { class: 'pad-col' }, pieces, files, ranks, actions));
+    return h('details', { class: 'movepad', open: this.padOpen, ontoggle: (e: Event) => (this.padOpen = (e.target as HTMLDetailsElement).open) }, h('summary', {}, icon('keyboard', 16), 'Move keypad'), h('div', { class: 'pad-col' }, pieces, files, ranks, actions));
   }
 
   setChips(chips: Chip[]): void {
@@ -717,6 +796,7 @@ export class SessionShell {
     this.statusEl.classList.add('hidden');
     this.pauseBtn.classList.add('hidden');
     this.root.querySelector('[aria-label="Eyes closed mode"]')?.classList.add('hidden');
+    this.soundBtn.classList.add('hidden');
     this.root.classList.add('finished');
     void this.wakeLock?.release().catch(() => undefined);
     this.wakeLock = null;
@@ -752,6 +832,8 @@ export class SessionShell {
     this.aborted = true;
     (voice as PausableVoice).setPaused?.(false);
     voice.abort();
+    voice.typedOnly = false;
+    voice.soundOverride = null;
     this.unsub();
     for (const [t, type, fn] of this.listeners) t.removeEventListener(type, fn);
     if (this.boardTimer) clearTimeout(this.boardTimer);

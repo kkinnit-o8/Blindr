@@ -10,8 +10,11 @@ export type Launch =
    * game blunders; 'missed' are bank puzzles the user failed that are due for a retry.
    */
   | { type: 'puzzles'; source: PuzzleSource; levels: number[]; count: number; themes?: string[] }
-  /** `resume`: continue the checkpointed game in `data.active` instead of starting a new one. */
-  | { type: 'game'; boards: number; level: string; color: 'white' | 'black' | 'random' | 'alternate'; strict: Strictness; resume?: boolean };
+  /**
+   * `resume`: continue the checkpointed game in `data.active` instead of starting a new one.
+   * `typed`: plane mode. Moves are typed in notation, the mic stays off and the board can be kept open.
+   */
+  | { type: 'game'; boards: number; level: string; color: 'white' | 'black' | 'random' | 'alternate'; strict: Strictness; resume?: boolean; typed?: boolean };
 
 export type PuzzleSource = 'position' | 'game' | 'mistakes' | 'missed';
 

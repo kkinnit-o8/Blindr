@@ -143,7 +143,7 @@ export function agoWords(ms: number): string {
 export function describeActive(a: ActiveGame, now = Date.now()): { title: string; detail: string } {
   const nb = a.boards.length;
   const label = botLevel(a.launch.level).label;
-  const title = nb > 1 ? `${nb}-board simul vs ${label}` : `Blindfold game vs ${label}`;
+  const title = a.launch.typed ? `Plane mode${nb > 1 ? `, ${nb} boards` : ''} vs ${label}` : nb > 1 ? `${nb}-board simul vs ${label}` : `Blindfold game vs ${label}`;
   const t = Math.max(
     0,
     nextTurn(
@@ -219,6 +219,26 @@ export function discardActive(): void {
 }
 
 // ---------- spoken text ----------
+
+/** "12. Nf3" for White's move at ply 22, "12… Nf6" for Black's at ply 23. */
+export function numberedSan(san: string, ply: number): string {
+  return `${Math.floor(ply / 2) + 1}${ply % 2 ? '…' : '.'} ${san}`;
+}
+
+/** The game (or its last `fullMoves` moves) in notation: "1. e4 e5 2. Nf3". */
+export function movesNotation(sans: string[], fullMoves = Infinity): string {
+  let start = Math.max(0, sans.length - fullMoves * 2);
+  if (start % 2) start--;
+  return sans
+    .slice(start)
+    .map((s, i) => (i % 2 ? s : numberedSan(s, start + i)))
+    .join(' ');
+}
+
+/** Spoken-session wording turned into typed-session wording: "Say yes" -> "Type yes". */
+export function typedWords(text: string): string {
+  return text.replace(/\bSay\b/g, 'Type').replace(/\bsay\b/g, 'type');
+}
 
 const RESULT_WORDS: Record<BoardRecord['result'], string> = { win: 'you won', loss: 'you lost', draw: 'a draw', unfinished: 'unfinished' };
 

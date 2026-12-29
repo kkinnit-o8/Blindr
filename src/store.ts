@@ -16,7 +16,17 @@ export type GameColor = 'white' | 'black' | 'random' | 'alternate';
 const GAME_COLORS: readonly GameColor[] = ['white', 'black', 'random', 'alternate'];
 
 /** What the Practice screen remembers between visits. */
+/** Plane mode: typed games that work offline. */
+export interface PlanePrefs {
+  boards: number;
+  level: string;
+  color: GameColor;
+  /** speak the opponent's moves (independent of the global voice setting) */
+  sound: boolean;
+}
+
 export interface PracticePrefs {
+  plane: PlanePrefs;
   boards: number;
   level: string;
   color: GameColor;
@@ -55,7 +65,8 @@ export interface Settings {
   practice: PracticePrefs;
 }
 
-export const DEFAULT_PRACTICE: PracticePrefs = { boards: 1, level: 'b600', color: 'white', peek: true, puzzleCount: 10, drillLevel: {} };
+export const DEFAULT_PLANE: PlanePrefs = { boards: 1, level: 'b600', color: 'white', sound: true };
+export const DEFAULT_PRACTICE: PracticePrefs = { boards: 1, level: 'b600', color: 'white', peek: true, puzzleCount: 10, drillLevel: {}, plane: { ...DEFAULT_PLANE } };
 
 export const DEFAULT_SETTINGS: Settings = {
   voiceEnabled: true,
@@ -79,7 +90,7 @@ export const DEFAULT_SETTINGS: Settings = {
   blunderGuard: true,
   autoPause: true,
   eyesClosed: false,
-  practice: { ...DEFAULT_PRACTICE, drillLevel: {} },
+  practice: { ...DEFAULT_PRACTICE, drillLevel: {}, plane: { ...DEFAULT_PLANE } },
 };
 
 export interface StatEvent {
@@ -225,7 +236,7 @@ function fresh(): AppData {
   return {
     version: 2,
     createdAt: Date.now(),
-    settings: { ...DEFAULT_SETTINGS, practice: { ...DEFAULT_PRACTICE, drillLevel: {} } },
+    settings: { ...DEFAULT_SETTINGS, practice: { ...DEFAULT_PRACTICE, drillLevel: {}, plane: { ...DEFAULT_PLANE } } },
     path: {},
     exercises: {},
     puzzles: [],
@@ -270,6 +281,7 @@ function normalizeSettings(v: unknown): Settings {
   const s = isObj(v) ? v : {};
   const d = DEFAULT_SETTINGS;
   const p = isObj(s.practice) ? s.practice : {};
+  const pl = isObj(p.plane) ? p.plane : {};
   return {
     voiceEnabled: bool(s.voiceEnabled, d.voiceEnabled),
     voiceURI: str(s.voiceURI, d.voiceURI),
@@ -300,6 +312,12 @@ function normalizeSettings(v: unknown): Settings {
       peek: bool(p.peek, DEFAULT_PRACTICE.peek),
       puzzleCount: Math.round(num(p.puzzleCount, DEFAULT_PRACTICE.puzzleCount, 3, 30)),
       drillLevel: record(p.drillLevel, (x) => (typeof x === 'number' ? Math.round(num(x, 1, 1, 3)) : null)),
+      plane: {
+        boards: Math.round(num(pl.boards, DEFAULT_PLANE.boards, 1, 6)),
+        level: str(pl.level, DEFAULT_PLANE.level),
+        color: oneOf(pl.color, GAME_COLORS, DEFAULT_PLANE.color),
+        sound: bool(pl.sound, DEFAULT_PLANE.sound),
+      },
     },
   };
 }
@@ -372,6 +390,7 @@ function normalizeActive(v: unknown): ActiveGame | null {
       level: str(l.level, 'b600'),
       color: oneOf(l.color, GAME_COLORS, 'white'),
       strict: oneOf(l.strict, ['free', 'nopeek', 'pure'] as const, 'free'),
+      ...(l.typed === true ? { typed: true } : {}),
     },
     ...(typeof v.stepId === 'string' ? { stepId: v.stepId } : {}),
     started: num(v.started, Date.now()),
