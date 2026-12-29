@@ -223,6 +223,7 @@ const COLORS: { value: GameColor; label: string }[] = [
 /** Memory ladder: one more piece to remember each time. */
 function ladderCard(): HTMLElement {
   const { best, next } = data.ladder;
+  const top = Math.min(32, best + 1); // after a restart from 1 there is a way back up
   const start = (n: number): void => void startSession({ type: 'ladder', start: n });
   return h(
     'section',
@@ -233,6 +234,7 @@ function ladderCard(): HTMLElement {
       'div',
       { class: 'ladder-start' },
       h('button', { class: 'btn primary big', type: 'button', onclick: () => start(next) }, icon('play', 18), next > 1 ? `Go on with ${next} pieces` : 'Start with 1 piece'),
+      best && top > next ? h('button', { class: 'btn', type: 'button', onclick: () => start(top) }, `Back to ${top} pieces`) : null,
       next > 1 ? h('button', { class: 'btn', type: 'button', onclick: () => start(1) }, 'Start from 1') : null,
     ),
   );

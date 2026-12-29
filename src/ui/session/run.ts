@@ -100,9 +100,13 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   let res: SessionResult | null = null;
   let aborted = false;
   let failure = '';
+  let lessonDone = false;
   try {
     if (launch.type === 'exercise') {
-      if (!launch.sprintSec && (launch.lesson || lessonDue(launch.exercise))) await runLesson(shell, launch.exercise);
+      if (!launch.sprintSec && (launch.lesson || lessonDue(launch.exercise))) {
+        await runLesson(shell, launch.exercise);
+        lessonDone = true;
+      }
       res = await runExercise(shell, launch);
     }
     else if (launch.type === 'puzzles') res = await runPuzzles(shell, launch);
@@ -135,7 +139,7 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   const again = (): void => {
     close({ keepHistory: true });
     // The ladder goes on where it stopped.
-    void startSession(launch.type === 'game' ? { ...launch, resume: false } : launch.type === 'ladder' ? { ...launch, start: data.ladder.next } : launch.type === 'exercise' ? { ...launch, lesson: false } : launch, stepId);
+    void startSession(launch.type === 'game' ? { ...launch, resume: false } : launch.type === 'ladder' ? { ...launch, start: data.ladder.next } : launch.type === 'exercise' ? { ...launch, lesson: launch.lesson && !lessonDone } : launch, stepId);
   };
   const newRecord = launch.type === 'game' && lastGameRecordId() !== prevRecord ? lastGameRecordId() : '';
   const review = newRecord ? (): void => close({ navigateTo: `#/review/${newRecord}` }) : null;

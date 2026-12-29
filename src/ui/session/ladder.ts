@@ -33,7 +33,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
   shell.onExit = () => stopped();
 
   const say = (text: string, kind = ''): void => {
-    promptEl.textContent = text;
+    if (promptEl.textContent !== text) promptEl.textContent = text; // the same text is not announced again
     promptEl.className = `ladder-prompt ${kind}`;
   };
   const show = (pl: Placement, opts: BoardOptions = {}): void => {
@@ -57,12 +57,28 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
         ),
       );
     if (voice.soundOn && voice.ttsSupported) boardEl.append(h('button', { class: 'chip ladder-again', type: 'button', onclick: () => (voice.cancelSpeech(), read()) }, icon('volume', 16), 'Hear it again'));
+    shell.onResume = () => (read(), null); // a pause cut the reading off
     read();
   };
-  /** A big button; resolves when it is pressed. */
+  /** A big button; resolves when it is pressed. A double tap or a held Enter on the last screen does not count. */
   const press = (label: string, ic: 'eyeOff' | 'chevronRight' | 'repeat'): Promise<void> =>
     new Promise((resolve) => {
-      const b = h('button', { class: 'btn primary big block ladder-next', type: 'button', onclick: () => resolve() }, icon(ic, 18), label);
+      const since = performance.now();
+      const b = h(
+        'button',
+        {
+          class: 'btn primary big block ladder-next',
+          type: 'button',
+          onclick: () => {
+            if (performance.now() - since > 400) resolve();
+          },
+          onkeydown: (e: KeyboardEvent) => {
+            if (e.repeat && e.key === 'Enter') e.preventDefault();
+          },
+        },
+        icon(ic, 18),
+        label,
+      );
       controls.append(b);
       b.focus({ preventScroll: true });
     });
@@ -78,6 +94,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
       const drawing = h('div', {});
       const progress = h('div', { class: 'ladder-count' });
 
+      const hint = (): void => say(total === 1 ? 'Where is it? Pick the piece, then tap its square.' : 'Place them. Pick a piece, then tap its square.');
       const refresh = (): void => {
         clear(drawing);
         drawing.append(boardSvg(placementFen(answer)));
@@ -91,20 +108,31 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
         check.disabled = answer.size !== total;
         wipe.disabled = !answer.size;
       };
+      const moveTo = (s: number): void => {
+        squares.get(at)!.tabIndex = -1;
+        at = s;
+        squares.get(s)!.tabIndex = 0;
+      };
       const tap = (s: number): void => {
+        moveTo(s); // arrow keys go on from here
         const here = answer.get(s);
-        if (here && (!selected || here === selected)) answer.delete(s);
-        else if (!selected) {
+        if (here && (!selected || here === selected)) {
+          answer.delete(s);
+          hint();
+        } else if (!selected) {
           say('Pick a piece below first, then tap its square.');
           return;
         } else if (!here && answer.size >= total) {
           say(`All ${total} placed. Tap a piece on the board to take it off.`);
           // With a piece selected, a tap on another piece would replace it instead.
           selected = 0;
-        } else answer.set(s, selected);
+        } else {
+          answer.set(s, selected);
+          hint();
+        }
         refresh();
       };
-      const wipe = h('button', { class: 'btn', type: 'button', onclick: () => (answer.clear(), refresh()) }, icon('trash', 18), 'Clear');
+      const wipe = h('button', { class: 'btn', type: 'button', onclick: () => (answer.clear(), hint(), refresh()) }, icon('trash', 18), 'Clear');
       const check = h('button', { class: 'btn primary', type: 'button', onclick: () => resolve(answer) }, icon('check', 18), 'Check');
 
       const grid = h('div', {
@@ -117,9 +145,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
           e.preventDefault();
           const next = squares.get(at + d);
           if (!next) return;
-          squares.get(at)!.tabIndex = -1;
-          at += d;
-          next.tabIndex = 0;
+          moveTo(at + d);
           next.focus();
         },
       });
@@ -147,6 +173,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
               title: nameOf(p),
               onclick: () => {
                 selected = selected === p ? 0 : p;
+                hint();
                 refresh();
               },
             },
@@ -156,6 +183,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
           pal.append(b);
         }
       controls.append(pal, h('div', { class: 'ladder-row' }, wipe, progress, check));
+      hint();
       refresh();
     });
 
@@ -170,10 +198,10 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
       tell(target);
       say(n === 1 ? 'Memorize where this piece is.' : `Memorize where these ${n} pieces are.`);
       await Promise.race([press('Hide and place', 'eyeOff'), stop]);
+      shell.onResume = null;
       voice.cancelSpeech();
 
       clear(controls);
-      say(n === 1 ? 'Where is it? Pick the piece, then tap its square.' : 'Place them. Pick a piece, then tap its square.');
       const answer = await Promise.race([rebuild(n), stop]);
 
       const c = checkPlacement(target, answer);

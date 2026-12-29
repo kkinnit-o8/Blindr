@@ -64,11 +64,15 @@ const tap = async (sq: string, piece: string): Promise<void> => {
 };
 const pieces = (): Promise<number> => page.locator('.ladder-board svg .pc').count();
 const next = '.ladder-next';
+const go = async (): Promise<void> => {
+  await page.waitForTimeout(430); // a second tap right after the first is ignored
+  await page.click(next);
+};
 
 await page.goto(URL + '#/practice');
 await page.click('text=Start with 1 piece');
 for (let n = 1; n <= 5; n++) {
-  if (n > 1) await page.click(next);
+  if (n > 1) await go();
   const t = await target();
   const LETTER: Record<string, string> = { king: 'K', queen: 'Q', rook: 'R', bishop: 'B', knight: 'N', pawn: '' };
   const told = await page.locator('.ladder-notation li').allTextContents();
@@ -78,7 +82,7 @@ for (let n = 1; n <= 5; n++) {
   const spoken = await page.evaluate(() => (window as unknown as W).__spoken.splice(0).join(' '));
   check(t.every(([sq, p]) => spoken.toLowerCase().includes(`${p.split(' ')[1]} ${sq[0]} ${sq[1]}`)), `and says "${spoken}"`);
   if (n === 5) await shot('1-look');
-  await page.click(next);
+  await go();
   check((await pieces()) === 0, 'the board is empty after hiding');
   check(await page.isDisabled('button:has-text("Check")'), 'Check waits for every piece');
   for (const [sq, p] of t) await tap(sq, p);
@@ -90,9 +94,9 @@ await shot('3-right');
 check((await stored()).best === 5 && (await stored()).next === 6, 'best 5, next 6 are stored');
 
 // Wrong: one piece on another square. The count stays, and a new position comes.
-await page.click(next);
+await go();
 const t6 = await target();
-await page.click(next);
+await go();
 const free = ['a4', 'b4', 'c4', 'd4', 'e4', 'f4', 'g4'].find((s) => !t6.some(([q]) => q === s))!;
 await tap(free, t6[0][1]);
 // Correct a slip first: tapping a placed piece takes it off, another piece replaces it.
@@ -105,9 +109,30 @@ check(/^5 of 6 right/.test(await prompt()), 'a wrong answer says how many were r
 check((await page.textContent('.ladder-diff'))!.includes(`${t6[0][1]} ${t6[0][0]}`), 'and names the missed piece');
 await shot('4-wrong');
 check((await stored()).best === 5 && (await stored()).next === 6, 'a wrong answer keeps the count at 6');
-await page.click(next);
+await go();
 check((await target()).length === 6 && JSON.stringify(await target()) !== JSON.stringify(t6), 'a new position with 6 again');
 
+// A double tap skips nothing, a pause does not lose the reading, and the keyboard goes on where it was.
+await page.waitForTimeout(100);
+await page.evaluate(() => (window as unknown as W).__spoken.splice(0));
+await page.keyboard.press('p');
+check(await page.isVisible('text=Resume'), 'P pauses');
+await page.click('text=Resume');
+await page.waitForTimeout(150);
+check((await page.evaluate(() => (window as unknown as W).__spoken.join(' '))).includes(':'), 'the position is read again after a pause');
+await page.waitForTimeout(430);
+await page.keyboard.press('Enter');
+check((await page.locator('.ladder-grid').count()) === 1, 'Enter goes on after a pause');
+const six = ['a3', 'b3', 'c3', 'd3', 'e3', 'f3'];
+await page.click('[data-sq="h3"]');
+check(/Pick a piece below first/.test(await prompt()), 'a square without a piece asks for one');
+for (const sq of six) await tap(sq, 'white pawn');
+check(/^Place them/.test(await prompt()), 'the hint goes away again');
+await page.keyboard.press('ArrowRight');
+check((await page.evaluate(() => document.activeElement?.getAttribute('data-sq'))) === 'g3', 'arrow keys start from the last square');
+await page.dblclick('button:has-text("Check")');
+await page.waitForTimeout(150);
+check(/of 6 right/.test(await prompt()), 'a double tap on Check still shows the correction');
 await page.click('[aria-label="Stop the session"]');
 await page.waitForSelector('.result');
 check(/New personal best/.test((await page.textContent('.result'))!), 'stopping shows the result');
@@ -131,7 +156,7 @@ await page.evaluate(() => {
 });
 await page.reload();
 await page.click('text=Go on with 32 pieces');
-const sizes: [number, number][] = [[390, 844], [390, 664], [375, 553], [320, 568], [667, 375], [844, 390], [1280, 720], [1440, 900], [768, 1024]];
+const sizes: [number, number][] = [[390, 844], [390, 664], [375, 553], [320, 568], [667, 375], [667, 331], [844, 390], [1280, 720], [1440, 900], [768, 1024]];
 const fits = async (stage: string): Promise<void> => {
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
@@ -147,7 +172,7 @@ const fits = async (stage: string): Promise<void> => {
   }
 };
 await fits('look');
-await page.click(next);
+await go();
 await fits('rebuild');
 // wrong on purpose: 32 pawns
 await page.setViewportSize({ width: 390, height: 844 });

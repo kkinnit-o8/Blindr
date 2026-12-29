@@ -313,9 +313,17 @@
   box-shadow: inset 0 0 0 2px var(--accent);
   color: var(--text);
 }
+/* on a square colour, so both the white and the black pieces stand out in either theme */
 .pad-btn.piece {
   min-height: 52px;
   padding: 0;
+  background: var(--sq-dark);
+}
+.pad-btn.piece[aria-pressed='true'] {
+  background: var(--sq-light);
+  box-shadow:
+    inset 0 0 0 3px var(--accent),
+    inset 0 0 0 4px var(--pc-b-fill);
 }
 .pad-actions {
   display: flex;
@@ -749,6 +757,7 @@
   padding: var(--sp-2) max(var(--sp-4), var(--safe-right)) calc(var(--sp-3) + var(--safe-bottom)) max(var(--sp-4), var(--safe-left));
 }
 .ladder {
+  flex: none; /* grows with its content instead of spilling over the top */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -869,7 +878,7 @@
   padding-top: var(--sp-3);
   padding-bottom: var(--sp-3);
 }
-.session.lesson :is(.sess-log, .sess-heard) {
+.session.lesson :is(.sess-log, .sess-heard:not(.alert)) {
   display: none;
 }
 .session.lesson .sess-prompt {
@@ -894,12 +903,12 @@
 }
 /* a phone on its side: one row of buttons, the rest for the board */
 @media (max-height: 520px) and (orientation: landscape) {
-  .session.lesson .sess-inputrow {
+  .session.lesson .sess-form {
     display: none;
   }
   .session.lesson .sess-foot {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--sp-3);
     padding-top: 6px;
@@ -907,10 +916,34 @@
   .session.lesson .sess-chips {
     order: -1;
   }
+  /* board on the left; the text, and a microphone message below it, on the right */
   .session.lesson .sess-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px var(--sp-4);
     padding-top: 6px;
     padding-bottom: 6px;
-    gap: 6px;
+  }
+  .session.lesson .sess-main:has(.sess-board.hidden) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .session.lesson .sess-board:not(.hidden) {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    height: 100%;
+  }
+  .session.lesson .sess-board:not(.hidden) ~ .sess-heard {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .session.lesson .sess-main:has(.sess-board:not(.hidden)) .sess-prompt {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .session.lesson .coord {
+    font-size: 0.27px;
   }
 }
 
@@ -951,4 +984,14 @@
 }
 .ladder-notes.few .ladder-notation {
   font-size: clamp(2rem, 9cqmin, 3.2rem);
+}
+@container (min-aspect-ratio: 1.25) and (max-height: 340px) {
+  .ladder-notes {
+    gap: 4px;
+  }
+  .ladder-notes:not(.few) .ladder-notation {
+    margin-top: 0;
+    font-size: clamp(1rem, 7.5cqh, 1.35rem);
+    line-height: 1.25;
+  }
 }

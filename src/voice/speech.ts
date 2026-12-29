@@ -82,6 +82,8 @@ class VoiceIO {
   paused = false;
   /** Typed sessions (plane mode): the microphone is never opened and only on-device voices are used. */
   typedOnly = false;
+  /** Only voices that are on the device (plane mode): streamed ones may fail at any moment. */
+  localVoices = false;
   /** Overrides the "voice" setting for the current session; null = follow the setting. */
   soundOverride: boolean | null = null;
 
@@ -232,7 +234,7 @@ class VoiceIO {
     let vs = this.voices();
     if (!vs.length) return null;
     // Chrome's "Google" voices are streamed from the internet and stay silent offline.
-    if (this.typedOnly || navigator.onLine === false) {
+    if (this.localVoices || navigator.onLine === false) {
       // Even a voice in another language can say "E 5"; a streamed one says nothing.
       const local = vs.filter((v) => v.localService);
       if (local.length) vs = local;

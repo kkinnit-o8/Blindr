@@ -73,6 +73,8 @@ for (let i = 0; i < 6; i++) {
 await page.waitForFunction(() => /real thing/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 5000 });
 if (await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('blindr.v1') ?? '{}').exercises ?? {}).length)) throw new Error('Practice was counted');
 await next();
+await page.waitForFunction(() => /Question 1 of 20/.test(document.querySelector('.sess-head-text')?.textContent ?? ''), null, { timeout: 5000 });
+if (/odd is dark|Right\. On/.test((await page.textContent('.sess-log')) ?? '')) throw new Error('The test starts with the explanations on screen');
 console.log('Lesson before step 1 OK');
 for (let i = 0; i < 20; i++) {
   await page.waitForFunction(() => /^[a-h][1-8]\?$/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 15000 });

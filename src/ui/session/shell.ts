@@ -78,6 +78,8 @@ export class SessionShell {
   private wakeLock: { release(): Promise<void> } | null = null;
   private boardTimer: ReturnType<typeof setTimeout> | null = null;
   private busy = false;
+  private focusBack: Element | null = null;
+  private lesson = false;
   eyesClosed = false;
   private resumeWaiters: (() => void)[] = [];
   private pausedAt = 0;
@@ -102,6 +104,7 @@ export class SessionShell {
     this.visual = !!opts.visual;
     this.typed = !!opts.typed;
     voice.typedOnly = this.typed || this.visual;
+    voice.localVoices = this.typed;
     voice.soundOverride = this.typed ? data.settings.practice.plane.sound : null;
     this.moveEl = h('div', { class: 'sess-move hidden' });
     this.soundBtn = h('button', { class: 'icon-btn', type: 'button', onclick: () => this.toggleSound() });
@@ -135,8 +138,13 @@ export class SessionShell {
         onsubmit: (e: Event) => {
           e.preventDefault();
           const v = this.inputEl.value.trim();
-          if (!v) return;
+          if (!v) {
+            // An empty Enter is "next", but not the second half of a double Enter.
+            if (this.padKind === 'next' && Date.now() - this.typedAt > 320) this.tap('next');
+            return;
+          }
           this.inputEl.value = '';
+          this.typedAt = Date.now();
           voice.submit(v);
           if (this.typed) this.inputEl.focus(); // keep the keyboard up after tapping Send
         },
@@ -316,7 +324,7 @@ export class SessionShell {
     } else if (e.key === 'Enter' && this.padKind === 'next' && tag !== 'BUTTON') {
       e.preventDefault();
       voice.submit('next');
-    } else if (e.key.toLowerCase() === 'p' && tag !== 'BUTTON') {
+    } else if (e.key.toLowerCase() === 'p' && (tag !== 'BUTTON' || this.visual)) {
       void this.userPause();
     } else if (e.key.length === 1 && /[a-z0-9]/i.test(e.key) && !this.eyesClosed && !this.visual) {
       this.inputEl.focus();
@@ -372,9 +380,9 @@ export class SessionShell {
     this.micBtn.append(icon(voice.sttSupported && !voice.sttBlocked && (!data.settings.handsFree || voice.micOn) ? 'mic' : 'micOff', 24));
     this.darkStatus.textContent = s || (data.settings.handsFree ? 'Listening…' : 'Tap to talk');
     this.darkStatus.className = `dark-status ${cls}`;
-    if (voice.interim) this.heardEl.textContent = `Hearing: ${voice.interim}`;
+    if (voice.interim) this.setHeard(`Hearing: ${voice.interim}`);
     if (voice.sttError && voice.sttBlocked) {
-      this.heardEl.textContent = voice.sttError;
+      this.setHeard(voice.sttError, true);
       // Without a working mic the black screen would be a dead end.
       if (this.eyesClosed) this.setEyesClosed(false);
     }
@@ -462,6 +470,7 @@ export class SessionShell {
   private enterPause(auto: boolean): void {
     this.paused = true;
     this.pausedAt = Date.now();
+    this.focusBack = document.activeElement;
     (voice as PausableVoice).setPaused?.(true);
     this.showPaused(auto);
   }
@@ -480,6 +489,10 @@ export class SessionShell {
     waiters.forEach((w) => w());
     if (this.eyesClosed) (this.darkEl.querySelector('.dark-surface') as HTMLElement).focus();
     if (this.typed && !this.finished && !this.aborted) this.inputEl.focus();
+    if (this.visual && !this.finished && !this.aborted) {
+      const back = this.focusBack && this.mainEl.contains(this.focusBack) ? this.focusBack : this.mainEl.querySelector('.ladder-next, .ladder-grid [tabindex="0"]');
+      (back as HTMLElement | null)?.focus({ preventScroll: true });
+    }
   }
 
   /** Pause from the button, a key, or the app going to the background; recaps via `onResume` afterwards. */
@@ -555,6 +568,7 @@ export class SessionShell {
   private pendingLog: { text: string; kind: string } | null = null;
 
   private logLine(text: string, kind: string, isPrompt = false): void {
+    if (this.lesson) return; // the test after it must not start with the explanations on screen
     const prev = this.pendingLog;
     this.pendingLog = null;
     if (prev) this.logLine(prev.text, prev.kind);
@@ -569,7 +583,14 @@ export class SessionShell {
 
   /** Show text without speaking it. */
   note(text: string, kind: 'info' | 'good' | 'bad' = 'info'): void {
+    if (this.lesson && kind === 'bad') this.setHeard(text, true); // there is no log in a lesson
     this.logLine(text, kind);
+  }
+
+  /** The line under the prompt. An alert also shows in lessons, where the line is hidden otherwise. */
+  private setHeard(text: string, alert = false): void {
+    this.heardEl.textContent = text;
+    this.heardEl.classList.toggle('alert', alert);
   }
 
   /** Speak (and show) text. Throws AbortError if the session was closed. */
@@ -578,7 +599,7 @@ export class SessionShell {
     if (this.paused) await this.waitWhilePaused();
     const parts = Array.isArray(text) ? text : [text];
     const shown = parts.join(' ');
-    this.promptEl.textContent = as.prompt ?? (data.settings.showText || this.typed ? shown : '•••');
+    this.promptEl.textContent = as.prompt ?? (data.settings.showText || this.typed || this.lesson ? shown : '•••');
     this.promptEl.className = `sess-prompt prompt-${kind}`;
     if (as.log !== undefined) {
       if (as.log) this.logLine(as.log, kind);
@@ -594,7 +615,7 @@ export class SessionShell {
     if (this.paused) await this.waitWhilePaused();
     const alts = await voice.waitInput();
     if (this.aborted) throw new AbortError();
-    this.heardEl.textContent = `You: ${alts[0]}`;
+    this.setHeard(`You: ${alts[0]}`);
     this.logLine(`You: ${alts[0]}`, 'user');
     return alts;
   }
@@ -602,6 +623,7 @@ export class SessionShell {
   // ---------- answer pads ----------
 
   private lastTap = 0;
+  private typedAt = 0;
 
   /** A pad answer. A double tap must not also answer the next question. */
   private tap(text: string): void {
@@ -758,7 +780,7 @@ export class SessionShell {
 
   setChips(chips: Chip[]): void {
     clear(this.chipsEl);
-    for (const c of chips) this.chipsEl.append(h('button', { type: 'button', class: 'chip', title: c.title ?? '', onclick: () => voice.submit(c.cmd) }, c.label));
+    for (const c of chips) this.chipsEl.append(h('button', { type: 'button', class: 'chip', title: c.title ?? '', onclick: () => this.tap(c.cmd) }, c.label));
   }
 
   // ---------- boards ----------
@@ -792,7 +814,9 @@ export class SessionShell {
 
   /** Lessons: the text small and the whole board in view, without the log. */
   setLesson(on: boolean): void {
+    this.lesson = on;
     this.root.classList.toggle('lesson', on);
+    this.setHeard('');
     this.mainEl.scrollTop = 0;
   }
 
@@ -856,6 +880,7 @@ export class SessionShell {
     (voice as PausableVoice).setPaused?.(false);
     voice.abort();
     voice.typedOnly = false;
+    voice.localVoices = false;
     voice.soundOverride = null;
     this.unsub();
     for (const [t, type, fn] of this.listeners) t.removeEventListener(type, fn);

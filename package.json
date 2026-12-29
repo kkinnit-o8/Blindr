@@ -9,7 +9,7 @@
     "test": "vitest run",
     "puzzles": "node scripts/gen-puzzles.ts",
     "icons": "node scripts/gen-icons.mjs",
-    "e2e": "node tests/e2e/smoke.ts && node tests/e2e/voice.ts && node tests/e2e/plane.ts && node tests/e2e/ladder.ts"
+    "e2e": "node tests/e2e/smoke.ts && node tests/e2e/voice.ts && node tests/e2e/plane.ts && node tests/e2e/ladder.ts && node tests/e2e/lesson.ts"
   },
   "repository": {
     "type": "git",
