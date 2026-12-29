@@ -502,6 +502,7 @@ function explainIllegal(pos: Position, intent: MoveIntent): { reason: IllegalRea
     const p = pos.board[intent.from];
     if (!p) return { reason: 'no-piece-there', piece: type, message: `Illegal: ${sqName(intent.from)} is empty.` };
     if (pieceColor(p) !== us) return { reason: 'no-piece-there', piece: type, message: `Illegal: the ${pieceWord(pieceType(p))} on ${sqName(intent.from)} is not yours.` };
+    if (intent.piece !== undefined && intent.piece !== pieceType(p)) return { reason: 'no-piece-there', piece: type, message: `Illegal: the piece on ${sqName(intent.from)} is a ${pieceWord(pieceType(p))}, not a ${pieceWord(intent.piece)}.` };
     type = pieceType(p);
   }
   const to = intent.to;
@@ -584,13 +585,18 @@ function parseTypedNotation(pos: Position, legal: Move[], text: string): Move | 
 
 /** "12... Nf6!" -> "Nf6", "0-0" -> "O-O", "exd6 e.p." -> "exd6". */
 function cleanNotation(text: string): string {
-  return text
+  const t = text
     .trim()
+    .replace(/[\s.,;:'"’”)]+$/, '')
+    .replace(/\s+(check|checkmate|mate|ch)$/i, '')
     .replace(/^\d+\s*(\.+|…)\s*/, '')
     .replace(/\s*e\.?p\.?$/i, '')
     .replace(/[+#!?\s]+/g, '')
     .replace(/[×:]/g, 'x')
     .replace(/[–—]/g, '-');
+  // Caps Lock: "NF3", "BXC3", "D5". Mixed case is left alone, there the capital B means the bishop.
+  if (!/[A-H][1-8]/.test(t) || /[a-hx]/.test(t)) return t;
+  return /^([NRQK]|B[A-HX])/.test(t) ? t[0] + t.slice(1).toLowerCase() : t.toLowerCase();
 }
 
 const NOTATION = /^([NBRQKnrqk]?)([a-h]?)([1-8]?)[x-]?([a-h])([1-8])(?:=?\(?([NBRQnbrq])\)?)?$/;
@@ -630,16 +636,27 @@ export function parseTypedMove(pos: Position, text: string): MoveParse {
       readings.push(intent);
     };
     // A small "b" is the b file or a bishop; every other letter is unambiguous.
-    read(t.match(NOTATION));
-    if (t[0] === 'b' && readings[0]?.from === undefined) read(('B' + t.slice(1)).match(NOTATION));
+    // "bb5" can only be the bishop, and "bxc6" onto an empty square is a mistaken pawn capture.
+    if (!/^bx?b/.test(t)) read(t.match(NOTATION));
+    const target = t.match(/([a-h])([1-8])(?:=?\(?[nbrq]\)?)?$/i);
+    const emptyTarget = !!target && !pos.board[sq0x88(target[1].toLowerCase().charCodeAt(0) - 97, Number(target[2]) - 1)];
+    if (t[0] === 'b' && readings[0]?.from === undefined && !(/^bx[^b]/.test(t) && emptyTarget)) read(('B' + t.slice(1)).match(NOTATION));
   }
-  if (!readings.length) return parseMove(pos, text);
+  if (!readings.length) {
+    // Words. Without a square ("take back that", "takes") they are too vague to play a move on.
+    const said = parseMoveIntent(text);
+    return said && (said.to !== undefined || said.castle) ? parseMove(pos, text) : { type: 'none' };
+  }
 
   const plainPawn = (i: MoveIntent): boolean => !i.castle && i.piece === undefined && i.from === undefined && i.fromFile === undefined;
   const found: Move[] = [];
+  const captures: Move[] = []; // "d5" typed where only a pawn capture is possible
   for (const i of readings)
     for (const m of candidates(legal, i)) {
-      if (plainPawn(i) && !i.capture && m.captured) continue;
+      if (plainPawn(i) && !i.capture && m.captured) {
+        captures.push(m);
+        continue;
+      }
       if (!found.some((x) => sameMove(x, m))) found.push(m);
     }
   if (found.length === 1) return { type: 'move', move: found[0] };
@@ -649,6 +666,7 @@ export function parseTypedMove(pos: Position, text: string): MoveParse {
     if (exact >= 0) return { type: 'move', move: found[exact] };
     return { type: 'ambiguous', moves: found, message: `Which one: ${sans.join(' or ')}?` };
   }
+  if (captures.length) return { type: 'ambiguous', moves: captures, message: `To capture there, type ${captures.map((m) => pos.san(m, legal).replace(/[+#]/g, '')).join(' or ')}.` };
   // Explain the reading that fits a piece that is actually there.
   const own = pos.pieces(pos.turn);
   const fits = (i: MoveIntent): boolean => i.castle !== undefined || i.from !== undefined || own.some((p) => pieceType(p.piece) === (i.piece ?? PAWN) && (i.fromFile === undefined || fileOf(p.sq) === i.fromFile));
@@ -803,7 +821,7 @@ export function parseCommand(text: string): Command | null {
   // A named colour: sessions should prefer `color` over mine/theirs (the user may be playing Black).
   if (has(n, /^(read |list )?(the )?white( pieces)?$/)) return { cmd: 'mypieces', color: WHITE };
   if (has(n, /^(read |list )?(the )?black( pieces)?$/)) return { cmd: 'theirpieces', color: BLACK };
-  if (has(n, /^(undo|undo (that|it|the move|my move|last move)|take ?back|takeback|take (it|that|the move|my move) back|go back|cancel|wrong move|that's wrong|thats wrong|that was wrong|not that|no undo|misheard|you misheard( me)?)( (that|it|the move))?$/)) return { cmd: 'undo' };
+  if (has(n, /^(undo|undo (that|it|the move|my move|last move)|take ?back( (my|the|that|your))?( last)?( moves?)?|takeback|take (it|that|the move|my move) back|go back|cancel|wrong move|that's wrong|thats wrong|that was wrong|not that|no undo|misheard|you misheard( me)?)( (that|it|the move))?$/)) return { cmd: 'undo' };
   if (has(n, /^(i )?resign$|^i give up the game$/)) return { cmd: 'resign' };
   if (has(n, /^(offer (a )?)?draw( offer)?$|^(i )?offer a draw$/)) return { cmd: 'draw' };
   if (has(n, /^(help|commands|what can i say|options)$/)) return { cmd: 'help' };

@@ -140,7 +140,8 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
   const result: GameSessionResult = { type: 'game', boards: [], points: 0, peeks: 0, assists: 0, aborted: false };
 
   let turn = restored ? restored.turn : 0; // board whose turn it is in the rotation
-  let cur: Board | null = null; // board being handled
+  let cur: Board | null = launch.typed ? boards[turn] : null; // board being handled (plane mode can show it during the intro)
+  let opening = !!launch.typed; // until the first "your move": a move typed during the intro counts
   let awaiting: Board | null = null; // board that is waiting for the user's move
   let tick = Date.now();
   let finalized = false;
@@ -192,6 +193,14 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
       checkpoint(false);
     }
   };
+  /** "board", "show board", "hide board": handled here because "board" otherwise reads the position. */
+  const boardCommand = (text: string): boolean => {
+    const m = typed ? /^\s*(show|hide|close|see)?\s*(me\s+)?(the\s+)?(board|peek)\s*$/i.exec(text) : null;
+    if (!m) return false;
+    const verb = m[1]?.toLowerCase();
+    toggleBoard(verb === 'hide' || verb === 'close' ? false : verb ? true : !boardOpen);
+    return true;
+  };
   const showLastMove = (b: Board): void => {
     if (!typed) return;
     const last = b.game.lastMove();
@@ -239,9 +248,10 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
     return r;
   };
   /** The answer to a yes / no question. Typed sessions get buttons for it, and "y" / "n" work. */
-  const confirm = async (): Promise<string[]> => {
+  const confirm = async (question: string, kind: 'app' | 'bad' = 'app'): Promise<string[]> => {
+    if (typed) shell.setPad('yesno');
+    await say(question, kind);
     if (!typed) return input();
-    shell.setPad('yesno');
     const a = await input();
     shell.setPad('move');
     return /^(y|n)$/i.test(a[0]) ? [a[0].toLowerCase() === 'y' ? 'yes' : 'no'] : a;
@@ -404,12 +414,17 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
     const la = b.lastAnalysis;
     if (r.reason === 'checkmate' && la?.tags.includes('allowed-mate') && !b.warnedMate && b.rec.undos < undoLimit) {
       await say('Checkmate. Say take back to undo your last move, or say done.', 'bad');
-      const ans = await input();
+      let ans = await input();
+      // Typed: a typo or "board" must not end the game, so ask until the answer is clear.
+      while (typed && parseCommand(ans[0])?.cmd !== 'undo' && !/^\s*(done|no?|ok|exit|stop|quit|resign)\s*$/i.test(ans[0])) {
+        if (!boardCommand(ans[0])) await say('Checkmate. Say take back to undo your last move, or say done.', 'bad');
+        ans = await input();
+      }
       if (parseCommand(ans[0])?.cmd === 'undo') {
         const mine = takeBack(b);
         if (mine) {
-          await say(`Took back your move ${moveWords(mine.move, mine.san)} and the reply. ${recap(b)}`);
           showLastMove(b);
+          await say(`Took back your move ${moveWords(mine.move, mine.san)} and the reply. ${recap(b)}`);
           return true;
         }
       }
@@ -442,10 +457,7 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
       awaiting = b;
       const alts = carry ?? (await input());
       carry = null;
-      const boardWord = typed ? /^\s*(show|hide|close|see)?\s*(me\s+)?(the\s+)?(board|peek)\s*$/i.exec(alts[0]) : null;
-      if (boardWord) {
-        const verb = boardWord[1]?.toLowerCase();
-        toggleBoard(verb === 'hide' || verb === 'close' ? false : verb ? true : !boardOpen);
+      if (boardCommand(alts[0])) {
         shell.setPrompt('Your move.');
         continue;
       }
@@ -551,8 +563,7 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
             continue;
           }
           case 'resign': {
-            await say(`Resign${multi ? ` board ${b.n}` : ''}? Say yes to confirm.`);
-            const a = await confirm();
+            const a = await confirm(`Resign${multi ? ` board ${b.n}` : ''}? Say yes to confirm.`);
             if (isPlainYes(a[0])) return 'resign';
             // Anything but a plain yes cancels. A move or another command given instead is acted on.
             const c2 = commandOf(a[0])?.cmd;
@@ -576,8 +587,7 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
               continue;
             }
             // It would accept, which means you are better: make sure "draw" was not misheard.
-            await say(`Your opponent would accept. Agree a draw${multi ? ` on board ${b.n}` : ''}? Say yes to confirm.`);
-            const a = await confirm();
+            const a = await confirm(`Your opponent would accept. Agree a draw${multi ? ` on board ${b.n}` : ''}? Say yes to confirm.`);
             if (isPlainYes(a[0])) return 'draw';
             const c2 = commandOf(a[0])?.cmd;
             if ((c2 && c2 !== 'no') || (!c2 && parseAnswer(b, a).type !== 'none')) carry = a;
@@ -666,8 +676,7 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
         warnings++;
         voice.beep('bad');
         awaiting = b;
-        await say(`Blunder check. ${blunderReason(b.game.pos, mv, a)} Say yes to play it anyway, or give another move.`, 'bad');
-        const ans = await confirm();
+        const ans = await confirm(`Blunder check. ${blunderReason(b.game.pos, mv, a)} Say yes to play it anyway, or give another move.`, 'bad');
         awaiting = null;
         if (isPlainYes(ans[0])) warned = true;
         else {
@@ -695,6 +704,7 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
       b.lastAnalysis = a;
       b.warnedMate = warned;
       const pm = b.game.play(mv);
+      showLastMove(b);
       if (b.game.result) {
         await finish(b, b.game.result);
         return;
@@ -710,7 +720,6 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
       const words = moveWords(pm.move, pm.san);
       let spoken: Promise<void> = Promise.resolve();
       if (typed) {
-        showLastMove(b);
         shell.setPrompt('Thinking…');
       } else if (data.settings.readBackMoves) spoken = say(`${multi ? '' : 'You: '}${words}.`);
       else shell.note(`You played ${words}`);
@@ -732,10 +741,11 @@ export async function runGame(shell: SessionShell, launchIn: GameLaunch, stepIdI
     } else {
       // Game start as White, or a resumed game: say where we are.
       b.lastAnnounce = announceFor(b);
-      await dropStale();
+      if (!opening) await dropStale();
       showLastMove(b);
       await say(recap(b), 'app', yourMove);
     }
+    opening = false;
     progress();
     strip();
     await userTurn(b);

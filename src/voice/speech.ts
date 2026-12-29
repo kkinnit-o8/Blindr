@@ -233,9 +233,9 @@ class VoiceIO {
     if (!vs.length) return null;
     // Chrome's "Google" voices are streamed from the internet and stay silent offline.
     if (this.typedOnly || navigator.onLine === false) {
-      const lang2 = data.settings.lang.toLowerCase().slice(0, 2);
+      // Even a voice in another language can say "E 5"; a streamed one says nothing.
       const local = vs.filter((v) => v.localService);
-      if (local.some((v) => (v.lang || '').toLowerCase().startsWith(lang2))) vs = local;
+      if (local.length) vs = local;
     }
     const chosen = vs.find((v) => v.voiceURI === data.settings.voiceURI);
     if (chosen) return chosen;

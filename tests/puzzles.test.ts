@@ -204,10 +204,14 @@ describe('on-device generation', () => {
   it('generatePuzzle yields to the event loop while it works and honours the theme', async () => {
     let ticks = 0;
     const timer = setInterval(() => ticks++, 5);
-    const p = await generatePuzzle('position', 3, 15000, 'hanging');
+    // A lucky first try is over before there is anything to yield for, so go on until a search took
+    // longer. If generatePuzzle never yielded, the timer could not fire however many are made.
+    for (let i = 0; i < 40 && !ticks; i++) {
+      const p = await generatePuzzle('position', 3, 15000, 'hanging');
+      expect(p).not.toBeNull();
+      expect(p!.themes).toContain('hanging');
+    }
     clearInterval(timer);
-    expect(p).not.toBeNull();
-    expect(p!.themes).toContain('hanging');
     expect(await generatePuzzle('game', 1, 50, 'mate2')).toBeNull(); // not a theme the game generator can aim for
     expect(ticks).toBeGreaterThan(0);
   }, 20000);

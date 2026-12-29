@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Position } from '../src/chess/board.ts';
 import { Game } from '../src/chess/game.ts';
-import { isNotation, parseTypedMove } from '../src/voice/parse.ts';
+import { isNotation, parseCommand, parseTypedMove } from '../src/voice/parse.ts';
 import { movesNotation, numberedSan, typedWords } from '../src/ui/session/gamestate.ts';
 import { normalize } from '../src/store.ts';
 
@@ -59,9 +59,33 @@ describe('typed notation', () => {
 
   it('does not turn a push into a capture', () => {
     const p = at('4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1');
-    expect(played(p, 'd5')).toMatch(/^illegal/);
+    expect(played(p, 'd5')).toBe('ambiguous: To capture there, type exd5.');
+    expect(played(p, 'D5')).toBe('ambiguous: To capture there, type exd5.');
+    expect(played(at('4k3/8/8/3Pp3/8/8/8/4K3 w - e6 0 1'), 'e6')).toBe('ambiguous: To capture there, type dxe6.');
     expect(played(p, 'exd5')).toBe('exd5');
     expect(played(p, 'ed5')).toBe('exd5');
+  });
+
+  it('ignores punctuation, "check" and Caps Lock', () => {
+    const p = at('4k3/8/8/8/8/2n5/1P1B4/4K3 w - - 0 1');
+    for (const t of ['Bxc3.', 'Bxc3,', 'Bxc3 ', 'Bxc3!?', 'BXC3']) expect(played(p, t), t).toBe('Bxc3');
+    const q = at('4k3/8/8/8/1P6/8/8/4KB2 w - - 0 1');
+    for (const t of ['Bb5.', 'Bb5+', 'Bb5+.', 'Bb5 check', 'BB5', 'bb5']) expect(played(q, t), t).toBe('Bb5+');
+    expect(played(new Game().pos, 'NF3')).toBe('Nf3');
+    expect(played(new Game().pos, 'E4')).toBe('e4');
+    expect(played(new Game().pos, 'B4')).toBe('b4');
+  });
+
+  it('never plays something else instead of an impossible move', () => {
+    const p = new Game().pos;
+    expect(played(p, 'bb4')).toMatch(/^illegal: .*bishop/);
+    const b5 = at('4k3/8/8/1P6/8/8/6B1/4K3 w - - 0 1');
+    expect(played(b5, 'bxc6')).toMatch(/^illegal: .*nothing on c6/);
+    expect(played(b5, 'bc6')).toBe('Bc6+');
+    const cap = at('4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1');
+    for (const t of ['take back my move', 'take back my last move', 'takes', 'banana']) expect(played(cap, t), t).toMatch(/^none/);
+    expect(parseCommand('take back my last move')?.cmd).toBe('undo');
+    expect(played(at('4k3/8/8/8/8/8/8/3QK3 w - - 0 1'), 'Rd1d4')).toBe('illegal: Illegal: the piece on d1 is a queen, not a rook.');
   });
 
   it('asks which piece when two can go, in notation', () => {

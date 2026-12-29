@@ -177,7 +177,9 @@ export class SessionShell {
         // Keep the whole session above the on-screen keyboard.
         this.root.style.height = `${vv.height}px`;
         this.root.style.top = `${vv.offsetTop}px`;
-        this.root.style.setProperty('--sess-h', `${vv.height}px`);
+        // Media queries do not see the iOS keyboard, so the compact layouts hang on classes.
+        this.root.classList.toggle('short', vv.height < 520);
+        this.root.classList.toggle('wide', vv.width > vv.height * 1.5);
       };
       this.on(vv, 'resize', fit);
       this.on(vv, 'scroll', fit);
@@ -225,6 +227,7 @@ export class SessionShell {
   /** Show the latest move in large notation above the prompt (null hides it). */
   setMove(m: MoveCard | null): void {
     clear(this.moveEl);
+    this.mainEl.scrollTop = 0;
     this.moveEl.classList.toggle('hidden', !m);
     if (m) this.moveEl.append(h('div', { class: 'eyebrow' }, m.who), h('div', { class: 'sess-move-san' }, m.san));
   }
@@ -604,6 +607,8 @@ export class SessionShell {
   }
 
   setPad(kind: PadKind): void {
+    // Rebuilding the keypad would drop the first letters of a move tapped in while the reply is spoken.
+    if (this.typed && kind === 'move' && this.padKind === 'move') return;
     this.padKind = kind;
     clear(this.padEl);
     this.padEl.className = `sess-pad pad-${kind ?? 'none'}`;

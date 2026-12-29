@@ -631,8 +631,7 @@
   display: none;
 }
 .session.typed .sess-board {
-  /* --sess-h follows the on-screen keyboard, so the whole board stays in view above it */
-  max-width: min(440px, calc(var(--sess-h, 100vh) * 0.43));
+  max-width: min(440px, 46vh);
 }
 .session.typed:has(.sess-board:not(.hidden)) .sess-main {
   gap: var(--sp-2);
@@ -656,6 +655,76 @@
   .session.typed .sess-foot:has(.sess-input:focus) .pad-move {
     display: none;
   }
+}
+
+/* Little height (phone keyboard open, or landscape): only the move, the message, the board and the input */
+.session.typed.short .sess-log,
+.session.typed.short .board-label {
+  display: none;
+}
+.session.typed.short:not(.finished) .sess-main {
+  container-type: size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.session.typed.short .sess-move {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.session.typed.short .sess-move-san {
+  font-size: 1.6rem;
+}
+.session.typed.short .sess-prompt {
+  grid-column: 2;
+  min-height: 0;
+  font-size: 0.95rem;
+  line-height: 1.2;
+}
+.session.typed.short .sess-board {
+  grid-column: 1 / -1;
+  align-self: start;
+  max-width: min(100cqw, 100cqh - 52px);
+}
+.session.typed.short .sess-foot {
+  gap: 4px;
+  padding-top: 4px;
+  padding-bottom: calc(6px + var(--safe-bottom));
+}
+.session.typed.short:has(.sess-input:focus) {
+  padding-top: var(--safe-top);
+}
+.session.typed.short:has(.sess-input:focus) .sess-head,
+.session.typed.short:has(.sess-input:focus) .sess-strip {
+  display: none;
+}
+.session.typed.short .sess-foot:has(.sess-input:focus) {
+  padding-bottom: 6px;
+}
+/* landscape: board on the left, move and message beside it */
+.session.typed.short.wide .sess-board {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: calc(100cqh - 8px);
+  max-width: none;
+}
+.session.typed.short.wide:has(.sess-board:not(.hidden)) :is(.sess-move, .sess-prompt) {
+  grid-column: 2;
+}
+.session.typed.short.wide .sess-foot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+.session.typed.short.wide .sess-inputrow,
+.session.typed.short.wide .sess-pad:has([open]),
+.session.typed.short.wide .sess-pad:has(.pad-pair) {
+  grid-column: 1 / -1;
 }
 
 @media (max-height: 520px) and (orientation: landscape) {

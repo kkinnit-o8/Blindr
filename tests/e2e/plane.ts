@@ -50,6 +50,7 @@ await ctx.addInitScript(() => {
   if (!localStorage.getItem('blindr.v1')) localStorage.setItem('blindr.v1', JSON.stringify({ version: 2, onboarded: true, settings: { voiceEnabled: false, handsFree: true, botDelay: false, sounds: false, showText: false, eyesClosed: true, blunderGuard: false } }));
 });
 const page = await ctx.newPage();
+page.setDefaultTimeout(12000);
 const errors: string[] = [];
 page.on('pageerror', (e: Error) => errors.push('pageerror: ' + e.message));
 
@@ -158,6 +159,50 @@ const rec = await page.evaluate(() => JSON.parse(localStorage.getItem('blindr.v1
 check(rec.boards[0].peeks === 2, `looks at the board are counted per move (${rec.boards[0].peeks})`);
 await page.click('.result-actions button:has-text("Done")');
 await page.waitForSelector('.session', { state: 'detached' });
+
+// Slow speech: what is typed or tapped while Blindr is talking must not get lost.
+await page.goto(URL + '#/practice');
+await page.evaluate(() => {
+  (window.speechSynthesis as unknown as { speak: unknown }).speak = (u: { onend?: (e: unknown) => void }) => setTimeout(() => u.onend?.({}), 900);
+});
+await page.click('text=Start plane mode');
+await page.waitForTimeout(300);
+await page.click('.board-toggle');
+check(await page.isVisible('.sess-board svg.board'), 'the board opens during the introduction');
+await page.click('.board-toggle');
+await send('e4');
+await page.waitForFunction(() => (window as unknown as W).__blindrGame.fens()[0].startsWith('rnbqkbnr/pppppppp/8/8/4P3') || / w /.test((window as unknown as W).__blindrGame.fens()[0]) && !(window as unknown as W).__blindrGame.fens()[0].includes('PPPPPPPP'), null, { timeout: 10000 });
+console.log('ok  a move typed during the introduction is played');
+await page.waitForFunction(() => /Black played/.test(document.querySelector('.sess-move')?.textContent ?? ''), null, { timeout: 10000 });
+await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+await page.click('.movepad summary');
+await page.click('.movepad .pad-btn:text-is("N")');
+await page.waitForTimeout(1500); // the reply is spoken to the end meanwhile
+await page.click('.movepad .pad-btn:text-is("f")');
+await page.click('.movepad .pad-btn:text-is("3")');
+check((await text('.move-display')) === 'Nf3', 'a move started on the keypad survives the end of the speech');
+await page.evaluate(() => (document.querySelector('.sess-input') as HTMLElement).focus());
+
+// The whole board and the move fit above an open phone keyboard, upright and sideways.
+await page.click('.board-toggle');
+for (const [width, height] of [[390, 464], [375, 300], [667, 184], [844, 184], [667, 375]]) {
+  await page.setViewportSize({ width, height });
+  await page.focus('.sess-input');
+  await page.waitForTimeout(150);
+  const fits = await page.evaluate(() => {
+    const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+    const main = box('.sess-main');
+    const inside = (s: string) => box(s).top >= main.top - 1 && box(s).bottom <= main.bottom + 1 && box(s).width > 60;
+    return inside('.sess-board svg') && inside('.sess-move-san') && box('.sess-input').bottom <= innerHeight;
+  });
+  await shot(`5-${width}x${height}`);
+  check(fits, `move, board and input fit in ${width}x${height}`);
+}
+await page.setViewportSize({ width: 390, height: 844 });
+await page.click('[aria-label="Stop the session"]');
+await page.click('button:has-text("Discard game")');
+await page.waitForSelector('.session', { state: 'detached' });
+await page.reload();
 
 // Two boards as Black.
 await page.goto(URL + '#/practice');
