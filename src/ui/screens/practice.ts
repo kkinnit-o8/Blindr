@@ -228,7 +228,7 @@ function ladderCard(): HTMLElement {
     'section',
     { class: 'card ladder-card' },
     h('div', { class: 'card-head' }, h('h2', {}, 'Memory ladder'), best ? pill(`Best: ${best}`, 'accent') : icon('board', 22)),
-    h('p', { class: 'muted' }, 'Look at the board, hide it, and put the pieces back from memory. It starts with one piece, and every time you get it right there is one more.'),
+    h('p', { class: 'muted' }, 'You are told in notation where the pieces are, like Nf3. Remember them, then place them on an empty board. It starts with one piece, and every time you get it right there is one more.'),
     h(
       'div',
       { class: 'ladder-start' },

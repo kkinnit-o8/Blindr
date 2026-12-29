@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const URL = process.argv[2] ?? 'http://localhost:4173/';
 const SHOTS = process.env.SHOTS ?? '';
-type W = { __recStarts: number; __blindrLadder: { n: number; target(): [string, string][] } };
+type W = { __recStarts: number; __spoken: string[]; __cancels: number; __blindrLadder: { n: number; target(): [string, string][] } };
 
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
@@ -20,6 +20,26 @@ await ctx.addInitScript(() => {
   }
   w.SpeechRecognition = Rec;
   w.webkitSpeechRecognition = Rec;
+  w.__spoken = [];
+  w.__cancels = 0;
+  w.SpeechSynthesisUtterance = class {
+    text: string;
+    onend: ((e: unknown) => void) | null = null;
+    constructor(t: string) {
+      this.text = t;
+    }
+  };
+  Object.defineProperty(window, 'speechSynthesis', {
+    configurable: true,
+    value: {
+      speaking: false, pending: false, paused: false, getVoices: () => [], addEventListener() {}, resume() {},
+      cancel: () => w.__cancels++,
+      speak(u: { text: string; onend?: (e: unknown) => void }) {
+        if (u.text.trim()) w.__spoken.push(u.text);
+        setTimeout(() => u.onend?.({}), 15);
+      },
+    },
+  });
   // Eyes closed and hands free are on: a mode played by looking and tapping must ignore both.
   if (!localStorage.getItem('blindr.v1')) localStorage.setItem('blindr.v1', JSON.stringify({ version: 2, onboarded: true, settings: { voiceEnabled: true, handsFree: true, sounds: false, eyesClosed: true } }));
 });
@@ -50,7 +70,13 @@ await page.click('text=Start with 1 piece');
 for (let n = 1; n <= 5; n++) {
   if (n > 1) await page.click(next);
   const t = await target();
-  check(t.length === n && (await pieces()) === n, `round ${n} shows ${n} piece(s)`);
+  const LETTER: Record<string, string> = { king: 'K', queen: 'Q', rook: 'R', bishop: 'B', knight: 'N', pawn: '' };
+  const told = await page.locator('.ladder-notation li').allTextContents();
+  check(JSON.stringify([...told].sort()) === JSON.stringify(t.map(([sq, p]) => LETTER[p.split(' ')[1]] + sq).sort()), `round ${n} tells ${told.join(' ')}`);
+  check(!(await page.locator('.ladder svg.board').count()), 'without showing a board');
+  await page.waitForTimeout(120);
+  const spoken = await page.evaluate(() => (window as unknown as W).__spoken.splice(0).join(' '));
+  check(t.every(([sq, p]) => spoken.toLowerCase().includes(`${p.split(' ')[1]} ${sq[0]} ${sq[1]}`)), `and says "${spoken}"`);
   if (n === 5) await shot('1-look');
   await page.click(next);
   check((await pieces()) === 0, 'the board is empty after hiding');
@@ -100,11 +126,11 @@ check(await page.isVisible('text=Go on with 6 pieces'), 'the count survives a re
 // Everything fits without scrolling, on phones and laptops, also with a long list of mistakes.
 await page.evaluate(() => {
   const d = JSON.parse(localStorage.getItem('blindr.v1')!);
-  d.ladder.next = 12;
+  d.ladder.next = 32;
   localStorage.setItem('blindr.v1', JSON.stringify(d));
 });
 await page.reload();
-await page.click('text=Go on with 12 pieces');
+await page.click('text=Go on with 32 pieces');
 const sizes: [number, number][] = [[390, 844], [390, 664], [375, 553], [320, 568], [667, 375], [844, 390], [1280, 720], [1440, 900], [768, 1024]];
 const fits = async (stage: string): Promise<void> => {
   for (const [width, height] of sizes) {
@@ -112,7 +138,7 @@ const fits = async (stage: string): Promise<void> => {
     await page.waitForTimeout(80);
     const r = await page.evaluate(() => {
       const m = document.querySelector('.sess-main')!;
-      const b = document.querySelector('.ladder-board')!.getBoundingClientRect();
+      const b = document.querySelector('.ladder-board, .ladder-notes')!.getBoundingClientRect();
       const low = Math.max(...[...document.querySelectorAll('.ladder button')].map((x) => x.getBoundingClientRect().bottom));
       return { over: m.scrollHeight - m.clientHeight, board: Math.round(b.width), low: low - innerHeight };
     });
@@ -123,9 +149,9 @@ const fits = async (stage: string): Promise<void> => {
 await fits('look');
 await page.click(next);
 await fits('rebuild');
-// wrong on purpose: twelve pawns
+// wrong on purpose: 32 pawns
 await page.setViewportSize({ width: 390, height: 844 });
-for (const sq of ['a3', 'b3', 'c3', 'd3', 'e3', 'f3', 'g3', 'h3', 'a4', 'b4', 'c4', 'd4']) await tap(sq, 'white pawn');
+for (const r of [3, 4, 5, 6]) for (const f of 'abcdefgh') await tap(f + r, 'white pawn');
 await page.click('button:has-text("Check")');
 await fits('wrong');
 check((await page.evaluate(() => (window as unknown as W).__recStarts)) === 0, 'the microphone was never opened');

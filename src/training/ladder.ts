@@ -1,5 +1,5 @@
-// Memory ladder: see N pieces, rebuild them from memory, then N + 1. Pure logic, no DOM.
-import { ALL_SQUARES, BISHOP, BLACK, KING, KNIGHT, PAWN, QUEEN, ROOK, WHITE, fileOf, makePiece, pieceColor, pieceType, rankOf, sq0x88 } from '../chess/board.ts';
+// Memory ladder: N pieces are given in notation, put them on the board from memory, then N + 1. Pure logic, no DOM.
+import { ALL_SQUARES, BISHOP, BLACK, KING, KNIGHT, PAWN, PIECE_LETTER, PIECE_NAMES, QUEEN, ROOK, WHITE, fileOf, makePiece, pieceColor, pieceType, rankOf, sq0x88, sqName } from '../chess/board.ts';
 import type { Color } from '../chess/board.ts';
 import { defaultRng, pick, shuffle } from '../util/rng.ts';
 import type { Rng } from '../util/rng.ts';
@@ -57,6 +57,29 @@ export function placementFen(pl: Placement): string {
     rows.push(row + (gap || ''));
   }
   return `${rows.join('/')} w - - 0 1`;
+}
+
+export interface NotedSide {
+  color: Color;
+  /** "Kg1", "Nf3", and "e4" for a pawn */
+  notation: string[];
+  /** the same to be read aloud: "White: king g1, knight f3, pawn e4." */
+  words: string;
+}
+
+/** Where the pieces stand, in notation: White first, from the king down to the pawns. */
+export function notePlacement(pl: Placement): NotedSide[] {
+  return ([WHITE, BLACK] as Color[]).flatMap((color) => {
+    const own = [...pl].filter(([, p]) => pieceColor(p) === color).sort(([a, p], [b, q]) => pieceType(q) - pieceType(p) || fileOf(a) - fileOf(b) || rankOf(a) - rankOf(b));
+    if (!own.length) return [];
+    return [
+      {
+        color,
+        notation: own.map(([s, p]) => PIECE_LETTER[pieceType(p)] + sqName(s)),
+        words: `${color === WHITE ? 'White' : 'Black'}: ${own.map(([s, p]) => `${PIECE_NAMES[pieceType(p)]} ${sqName(s)}`).join(', ')}.`,
+      },
+    ];
+  });
 }
 
 export interface LadderCheck {

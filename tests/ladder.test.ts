@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KING, PAWN, Position, fileOf, makePiece, pieceType, rankOf } from '../src/chess/board.ts';
-import { LADDER_MAX, checkPlacement, clampCount, placementFen, randomPlacement } from '../src/training/ladder.ts';
+import { LADDER_MAX, checkPlacement, clampCount, notePlacement, placementFen, randomPlacement } from '../src/training/ladder.ts';
 import { mulberry32 } from '../src/util/rng.ts';
 
 describe('memory ladder', () => {
@@ -26,6 +26,17 @@ describe('memory ladder', () => {
       const back = Position.fromFEN(placementFen(pl)).pieces();
       expect(new Map(back.map((p) => [p.sq, p.piece]))).toEqual(new Map([...pl].sort((a, b) => a[0] - b[0])));
     }
+  });
+
+  it('tells the position in notation, White first, king to pawns', () => {
+    const pos = Position.fromFEN('6k1/5p2/8/8/4P3/5N2/P7/R5KR w - - 0 1');
+    const sides = notePlacement(new Map(pos.pieces().map((p) => [p.sq, p.piece])));
+    expect(sides.map((s) => s.notation)).toEqual([['Kg1', 'Ra1', 'Rh1', 'Nf3', 'a2', 'e4'], ['Kg8', 'f7']]);
+    expect(sides[0].words).toBe('White: king g1, rook a1, rook h1, knight f3, pawn a2, pawn e4.');
+    expect(sides[1].words).toBe('Black: king g8, pawn f7.');
+    const rng = mulberry32(5);
+    for (const n of [1, 6, 32]) expect(notePlacement(randomPlacement(n, rng)).flatMap((s) => s.notation).length).toBe(n);
+    expect(notePlacement(new Map([[0, makePiece(2, 1)]]))).toEqual([{ color: 1, notation: ['Na1'], words: 'Black: knight a1.' }]);
   });
 
   it('checks square, piece and colour', () => {

@@ -1,8 +1,8 @@
-// Memory ladder: look at N pieces, hide them, rebuild the position by tapping. Right -> N + 1 pieces,
+// Memory ladder: N pieces are told in notation, then put on an empty board by tapping. Right -> N + 1 pieces,
 // wrong -> a new position with N again. It goes on until the user stops.
 import { BISHOP, BLACK, KING, KNIGHT, PAWN, PIECE_NAMES, QUEEN, ROOK, WHITE, makePiece, pieceColor, pieceType, sq0x88, sqName } from '../../chess/board.ts';
 import type { Color } from '../../chess/board.ts';
-import { LADDER_MAX, checkPlacement, clampCount, placementFen, randomPlacement } from '../../training/ladder.ts';
+import { LADDER_MAX, checkPlacement, clampCount, notePlacement, placementFen, randomPlacement } from '../../training/ladder.ts';
 import type { Placement } from '../../training/ladder.ts';
 import type { LadderResult, Launch } from '../../training/types.ts';
 import { AbortError, voice } from '../../voice/speech.ts';
@@ -38,7 +38,26 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
   };
   const show = (pl: Placement, opts: BoardOptions = {}): void => {
     clear(boardEl);
+    boardEl.className = 'ladder-board';
     boardEl.append(boardSvg(placementFen(pl), opts));
+  };
+  /** The position in notation only, no board: the picture has to be made in the head. */
+  const tell = (pl: Placement): void => {
+    const sides = notePlacement(pl);
+    const read = (): void => void voice.speak(sides.map((s) => s.words)).catch(() => undefined);
+    clear(boardEl);
+    boardEl.className = `ladder-notes ${pl.size <= 8 ? 'few' : ''}`;
+    for (const s of sides)
+      boardEl.append(
+        h(
+          'section',
+          {},
+          h('div', { class: 'eyebrow' }, s.color === WHITE ? 'White' : 'Black'),
+          h('ul', { class: 'ladder-notation', 'aria-label': s.words }, ...s.notation.map((t) => h('li', {}, t))),
+        ),
+      );
+    if (voice.soundOn && voice.ttsSupported) boardEl.append(h('button', { class: 'chip ladder-again', type: 'button', onclick: () => (voice.cancelSpeech(), read()) }, icon('volume', 16), 'Hear it again'));
+    read();
   };
   /** A big button; resolves when it is pressed. */
   const press = (label: string, ic: 'eyeOff' | 'chevronRight' | 'repeat'): Promise<void> =>
@@ -112,6 +131,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
           grid.append(b);
         }
       clear(boardEl);
+      boardEl.className = 'ladder-board';
       boardEl.append(drawing, grid);
 
       const pal = h('div', { class: 'pad-grid six ladder-palette' });
@@ -147,12 +167,13 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
       (window as unknown as { __blindrLadder?: unknown }).__blindrLadder = { target: () => [...target].map(([s, p]) => [sqName(s), nameOf(p)]), n };
 
       clear(controls);
-      show(target);
-      say(n === 1 ? 'Memorize this piece.' : `Memorize these ${n} pieces.`);
-      await Promise.race([press('Hide and rebuild', 'eyeOff'), stop]);
+      tell(target);
+      say(n === 1 ? 'Memorize where this piece is.' : `Memorize where these ${n} pieces are.`);
+      await Promise.race([press('Hide and place', 'eyeOff'), stop]);
+      voice.cancelSpeech();
 
       clear(controls);
-      say(n === 1 ? 'Where was it? Pick the piece, then tap its square.' : 'Put them back. Pick a piece, then tap its square.');
+      say(n === 1 ? 'Where is it? Pick the piece, then tap its square.' : 'Place them. Pick a piece, then tap its square.');
       const answer = await Promise.race([rebuild(n), stop]);
 
       const c = checkPlacement(target, answer);
@@ -178,7 +199,7 @@ export async function runLadder(shell: SessionShell, launch: Extract<Launch, { t
         saveNow();
         voice.beep('bad');
         show(target, { marks: [...c.right.map((sq) => ({ sq, color: 'var(--good)' })), ...c.missed.map((sq) => ({ sq, color: 'var(--bad)' }))] });
-        say(`${c.right.length} of ${n} right. This is how it was.`, 'bad');
+        say(`${c.right.length} of ${n} right. This is how it should be.`, 'bad');
         const line = (label: string, pl: Placement, sqs: number[]): HTMLElement | null => (sqs.length ? h('p', {}, h('strong', {}, `${label}: `), sqs.map((s) => `${nameOf(pl.get(s)!)} ${sqName(s)}`).join(', ')) : null);
         controls.append(h('div', { class: 'ladder-diff small' }, line('Missed', target, c.missed), line('You put', answer, c.wrong)));
         await Promise.race([press(`Try ${count(n)} again`, 'repeat'), stop]);

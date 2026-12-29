@@ -58,8 +58,8 @@ right. None of it counts. It comes by itself once; **Repeat the lesson** on the 
 the drill bring it back.
 
 ### Memory ladder
-**Practice → Memory ladder** shows a position, hides it, and lets you put the pieces back by
-tapping. It starts with one piece; each time everything is right the next position has one more.
+**Practice → Memory ladder** tells you a position in notation (`Kg1`, `Nf3`, `e4` for a pawn),
+written and read aloud, without showing it. Then you place the pieces on an empty board by tapping. It starts with one piece; each time everything is right the next position has one more.
 After a mistake you see what was missed and get a new position with the same number. Your best and
 the number you reached are saved.
 
@@ -187,7 +187,7 @@ Added in the "Nocturne" overhaul:
   shortcuts.
 - Many fixes to the spoken-move parser and to speech handling on iOS.
 
-Added since: **Plane mode**, typed games that work offline. **Memory ladder**, rebuilding a position with one more piece each time.
+Added since: **Plane mode**, typed games that work offline. **Memory ladder**, placing a position given in notation, with one more piece each time.
 
 Considered and left out:
 
