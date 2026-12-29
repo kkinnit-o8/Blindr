@@ -51,6 +51,18 @@ is pinned". In practice games an optional **blunder guard** asks "are you sure?"
 move that hangs a piece. After the game you hear a short debrief, and the result screen
 can be driven by voice ("again", "review", "done").
 
+### Lesson before the first step
+Square colours starts with a lesson: the rule on a board (on a, c, e and g, odd is dark; on b, d, f
+and h, even is dark), then practice with an explanation after every answer, until four in a row are
+right. None of it counts. It comes by itself once; **Repeat the lesson** on the path and **Lesson** at
+the drill bring it back.
+
+### Memory ladder
+**Practice → Memory ladder** shows a position, hides it, and lets you put the pieces back by
+tapping. It starts with one piece; each time everything is right the next position has one more.
+After a mistake you see what was missed and get a new position with the same number. Your best and
+the number you reached are saved.
+
 ### Plane mode
 **Practice → Plane mode** is for playing without internet and without talking. Type your
 moves in notation (`Nf3`, `exd5`, `O-O`, `e8=Q`); the reply is spoken and shown in
@@ -175,7 +187,7 @@ Added in the "Nocturne" overhaul:
   shortcuts.
 - Many fixes to the spoken-move parser and to speech handling on iOS.
 
-Added since: **Plane mode**, typed games that work offline.
+Added since: **Plane mode**, typed games that work offline. **Memory ladder**, rebuilding a position with one more piece each time.
 
 Considered and left out:
 

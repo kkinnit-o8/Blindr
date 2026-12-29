@@ -275,6 +275,7 @@ export function isUnlocked(id: string): boolean {
 export function describeResult(r: SessionResult): string {
   if (r.type === 'exercise') return `${r.correct}/${r.total} right (${pct(r.correct, r.total)}%), avg ${(r.avgMs / 1000).toFixed(1)}s`;
   if (r.type === 'puzzles') return `${r.solved}/${r.total} solved`;
+  if (r.type === 'ladder') return `${r.best} pieces`;
   const res = r.boards.map((b) => (b.result === 'win' ? 'W' : b.result === 'loss' ? 'L' : b.result === 'draw' ? 'D' : '–')).join(' ');
   return `${r.points}/${r.boards.length} points (${res})${r.peeks ? `, ${r.peeks} peeks` : ''}`;
 }

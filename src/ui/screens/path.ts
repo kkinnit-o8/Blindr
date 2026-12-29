@@ -1,6 +1,7 @@
 // Home: what to do next, today's training, readiness and the whole path.
 import { STEPS, coreComplete, currentStepIndex, isCompleted, isUnlocked } from '../../training/path.ts';
 import type { Step } from '../../training/path.ts';
+import { LESSONS, lessonDue } from '../../training/lessons.ts';
 import { recommendations, trainFor } from '../../training/weakness.ts';
 import { data, save } from '../../store.ts';
 import { h } from '../dom.ts';
@@ -83,6 +84,8 @@ export function pathScreen(): HTMLElement {
     const s = STEPS[cur];
     const prog = data.path[s.id];
     const isBonus = bonus.includes(s);
+    const drill = s.launch.type === 'exercise' ? s.launch : null;
+    const teaches = !!drill && lessonDue(drill.exercise);
     left.append(
       h(
         'section',
@@ -94,8 +97,9 @@ export function pathScreen(): HTMLElement {
         h(
           'div',
           { class: 'next-actions' },
-          h('button', { class: 'btn primary big', type: 'button', onclick: () => void startSession(s.launch, s.id) }, icon('play', 18), prog?.attempts ? 'Try again' : 'Start'),
-          prog?.attempts ? h('span', { class: 'small muted' }, `${prog.attempts} ${prog.attempts === 1 ? 'attempt' : 'attempts'} · last: ${prog.lastResult ?? '–'}`) : h('span', { class: 'small muted' }, 'Eyes closed, sound on.'),
+          h('button', { class: 'btn primary big', type: 'button', onclick: () => void startSession(s.launch, s.id) }, icon('play', 18), teaches ? 'Learn it, then try' : prog?.attempts ? 'Try again' : 'Start'),
+          drill && !teaches && LESSONS[drill.exercise] ? h('button', { class: 'btn', type: 'button', onclick: () => void startSession({ ...drill, lesson: true }, s.id) }, 'Repeat the lesson') : null,
+          prog?.attempts ? h('span', { class: 'small muted' }, `${prog.attempts} ${prog.attempts === 1 ? 'attempt' : 'attempts'} · last: ${prog.lastResult ?? '–'}`) : h('span', { class: 'small muted' }, teaches ? 'A short lesson with a board, then the test.' : 'Eyes closed, sound on.'),
         ),
       ),
     );

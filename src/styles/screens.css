@@ -868,3 +868,10 @@ label.setting {
 .offline-state.good svg {
   color: var(--good);
 }
+
+.ladder-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}

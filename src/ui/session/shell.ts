@@ -78,7 +78,7 @@ export class SessionShell {
   private wakeLock: { release(): Promise<void> } | null = null;
   private boardTimer: ReturnType<typeof setTimeout> | null = null;
   private busy = false;
-  private eyesClosed = false;
+  eyesClosed = false;
   private resumeWaiters: (() => void)[] = [];
   private pausedAt = 0;
   private pausedTotal = 0;
@@ -88,15 +88,20 @@ export class SessionShell {
   private pieceColorSel: 'white' | 'black' = 'white';
   private readonly listeners: [EventTarget, string, EventListener][] = [];
   private readonly typed: boolean;
+  private readonly visual: boolean;
   private moveEl: HTMLElement;
   private soundBtn: HTMLButtonElement;
   private boardToggleEl: HTMLButtonElement | null = null;
   private padOpen = false;
 
-  /** `typed`: plane mode - no microphone, notation instead of words, and an on/off button for the sound. */
-  constructor(title: string, opts: { typed?: boolean } = {}) {
+  /**
+   * `typed`: plane mode - no microphone, notation instead of words, and an on/off button for the sound.
+   * `visual`: played on the screen by tapping - no microphone and no text input (see setStage).
+   */
+  constructor(title: string, opts: { typed?: boolean; visual?: boolean } = {}) {
+    this.visual = !!opts.visual;
     this.typed = !!opts.typed;
-    voice.typedOnly = this.typed;
+    voice.typedOnly = this.typed || this.visual;
     voice.soundOverride = this.typed ? data.settings.practice.plane.sound : null;
     this.moveEl = h('div', { class: 'sess-move hidden' });
     this.soundBtn = h('button', { class: 'icon-btn', type: 'button', onclick: () => this.toggleSound() });
@@ -146,14 +151,14 @@ export class SessionShell {
     this.darkEl = this.buildDark();
     this.root = h(
       'div',
-      { class: `session ${this.typed ? 'typed' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      { class: `session ${this.typed ? 'typed' : this.visual ? 'visual' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h(
         'header',
         { class: 'sess-head' },
         h('button', { class: 'icon-btn', type: 'button', title: 'Stop (Esc)', 'aria-label': 'Stop the session', onclick: () => this.requestExit() }, icon('close')),
         h('div', { class: 'sess-head-text' }, this.titleEl, this.progressEl),
         this.statusEl,
-        this.typed ? this.soundBtn : h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Eyes closed mode', title: 'Eyes closed: black screen, tap anywhere to talk', onclick: () => this.setEyesClosed(true) }, icon('eyeOff')),
+        this.typed ? this.soundBtn : this.visual ? null : h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Eyes closed mode', title: 'Eyes closed: black screen, tap anywhere to talk', onclick: () => this.setEyesClosed(true) }, icon('eyeOff')),
         this.pauseBtn,
       ),
       this.stripEl,
@@ -202,7 +207,7 @@ export class SessionShell {
     if (this.typed) {
       this.renderSound();
       this.inputEl.focus(); // still inside the click that started the session, so iOS opens the keyboard
-    } else if (data.settings.eyesClosed) this.setEyesClosed(true);
+    } else if (data.settings.eyesClosed && !this.visual) this.setEyesClosed(true);
   }
 
   // ---------- typed sessions (plane mode) ----------
@@ -313,7 +318,7 @@ export class SessionShell {
       voice.submit('next');
     } else if (e.key.toLowerCase() === 'p' && tag !== 'BUTTON') {
       void this.userPause();
-    } else if (e.key.length === 1 && /[a-z0-9]/i.test(e.key) && !this.eyesClosed) {
+    } else if (e.key.length === 1 && /[a-z0-9]/i.test(e.key) && !this.eyesClosed && !this.visual) {
       this.inputEl.focus();
     }
   }
@@ -321,7 +326,7 @@ export class SessionShell {
   // ---------- microphone ----------
 
   private talk(): void {
-    if (!voice.sttSupported || this.typed) return;
+    if (!voice.sttSupported || this.typed || this.visual) return;
     if (data.settings.handsFree) {
       if (!voice.micOn) voice.setMic(true);
     } else voice.listenOnce();
@@ -348,7 +353,7 @@ export class SessionShell {
     } else if (voice.listening) {
       s = 'Listening…';
       cls = 'listening';
-    } else if (this.typed) s = '';
+    } else if (this.typed || this.visual) s = '';
     else if (!voice.sttSupported) s = 'Type to answer';
     else if (voice.sttBlocked) {
       s = 'Mic unavailable';
@@ -784,6 +789,19 @@ export class SessionShell {
   }
 
   // ---------- lifecycle ----------
+
+  /** Lessons: the text small and the whole board in view, without the log. */
+  setLesson(on: boolean): void {
+    this.root.classList.toggle('lesson', on);
+    this.mainEl.scrollTop = 0;
+  }
+
+  /** Visual sessions draw their own screen in place of the prompt, the log and the input row. */
+  setStage(el: HTMLElement): void {
+    clear(this.mainEl);
+    this.mainEl.append(el);
+    this.footEl.classList.add('hidden');
+  }
 
   /** Replace the main area with a results view. */
   showResult(content: HTMLElement): void {

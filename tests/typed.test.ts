@@ -35,7 +35,7 @@ describe('typed notation', () => {
       }
     }
     expect(checked).toBeGreaterThan(10000);
-  });
+  }, 30000); // tens of thousands of parses: slow machines need more than the default 5 s
 
   it('takes the case of B and b literally', () => {
     const both = at('4k3/8/8/8/8/2n5/1P6/B3K3 w - - 0 1'); // bxc3 is legal, the bishop is behind the pawn

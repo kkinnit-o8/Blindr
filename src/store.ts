@@ -176,6 +176,15 @@ export interface MissedPuzzle {
   fails: number;
 }
 
+/** Memory ladder progress. */
+export interface LadderStat {
+  /** most pieces rebuilt correctly */
+  best: number;
+  /** number of pieces to go on with */
+  next: number;
+  tries: number;
+}
+
 export interface SprintBest {
   /** most correct answers in one sprint */
   best: number;
@@ -219,6 +228,9 @@ export interface AppData {
   missed: Record<string, MissedPuzzle>;
   /** sprint personal bests, keyed `${exerciseId}:${level}` */
   sprints: Record<string, SprintBest>;
+  ladder: LadderStat;
+  /** Drill lessons that were seen: exercise id -> time. */
+  lessons: Record<string, number>;
   /** own-game mistakes already fixed in the mistake trainer, keyed `${gameId}:${boardIndex}:${ply}` -> timestamp */
   mistakesDone: Record<string, number>;
   active: ActiveGame | null;
@@ -248,6 +260,8 @@ function fresh(): AppData {
     activity: {},
     missed: {},
     sprints: {},
+    ladder: { best: 0, next: 1, tries: 0 },
+    lessons: {},
     mistakesDone: {},
     active: null,
     lastBackupAt: 0,
@@ -404,6 +418,7 @@ function normalizeActive(v: unknown): ActiveGame | null {
 /** Coerce anything (stored blob, imported backup, older version) into valid AppData. */
 export function normalize(raw: unknown): AppData {
   const d = isObj(raw) ? raw : {};
+  const ld = isObj(d.ladder) ? d.ladder : {};
   const base = fresh();
   const out: AppData = {
     version: 2,
@@ -454,6 +469,8 @@ export function normalize(raw: unknown): AppData {
     activity: record(d.activity, (x, k) => (isObj(x) && /^\d{4}-\d{2}-\d{2}$/.test(k) ? { ms: num(x.ms, 0, 0), n: num(x.n, 0, 0) } : null)),
     missed: record(d.missed, (x) => (isObj(x) ? { due: num(x.due, 0), stage: Math.round(num(x.stage, 0, 0, 10)), fails: num(x.fails, 1, 0) } : null)),
     sprints: record(d.sprints, (x) => (isObj(x) ? { best: num(x.best, 0, 0), t: num(x.t, 0), runs: num(x.runs, 0, 0) } : null)),
+    ladder: { best: Math.round(num(ld.best, 0, 0, 32)), next: Math.round(num(ld.next, 1, 1, 32)), tries: Math.round(num(ld.tries, 0, 0)) },
+    lessons: record(d.lessons, (x) => (typeof x === 'number' && x > 0 ? x : null)),
     mistakesDone: record(d.mistakesDone, (x) => (typeof x === 'number' ? x : null)),
     active: normalizeActive(d.active),
     lastBackupAt: num(d.lastBackupAt, 0, 0),

@@ -42,8 +42,38 @@ await page.click('text=Got it');
 await page.waitForSelector('.next-card');
 
 // ---- Step 1: square colours, answered correctly ----
+if (!/Learn it/.test((await page.textContent('.next-card .btn.primary')) ?? '')) throw new Error('Step 1 does not offer the lesson');
 await page.click('.next-card .btn.primary');
 await page.waitForSelector('.session');
+// First the lesson: cards with a board, then practice that does not count.
+const progress = async () => (await page.textContent('.sess-head-text')) ?? '';
+const next = async () => {
+  await page.waitForTimeout(350); // a double tap is ignored
+  await page.click('.sess-pad .btn:has-text("Next")');
+};
+for (let i = 1; i <= 5; i++) {
+  await page.waitForFunction((n: number) => document.querySelector('.sess-head-text')?.textContent?.includes(`Lesson · ${n} of 5`), i, { timeout: 5000 });
+  if (!(await page.isVisible('.sess-board svg'))) throw new Error('The lesson card has no board');
+  await shot(`02-lesson-${i}`);
+  await next();
+}
+for (let i = 0; i < 6; i++) {
+  await page.waitForFunction(() => /[a-h][1-8]: light or dark\?$/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 5000 });
+  if (await page.isVisible('.sess-board svg')) throw new Error('The practice question shows the board');
+  const s = parseSq(/([a-h][1-8]): light/.exec(await prompt())![1]);
+  const wrong = i === 1;
+  await page.waitForTimeout(350);
+  await page.click(`.sess-pad .pad-btn:has-text("${isLightSquare(s) !== wrong ? 'Light' : 'Dark'}")`);
+  await page.waitForFunction((w: string) => document.querySelector('.sess-prompt')?.textContent?.startsWith(w), wrong ? 'Not quite. On the' : 'Right. On the', { timeout: 5000 });
+  if (!(await page.isVisible('.sess-board svg'))) throw new Error('The explanation has no board');
+  if (wrong) await shot('02-lesson-wrong');
+  if (!(await progress()).includes(`${wrong ? 0 : i < 1 ? 1 : i - 1} of 4`)) throw new Error('Streak: ' + (await progress()));
+  await next();
+}
+await page.waitForFunction(() => /real thing/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 5000 });
+if (await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('blindr.v1') ?? '{}').exercises ?? {}).length)) throw new Error('Practice was counted');
+await next();
+console.log('Lesson before step 1 OK');
 for (let i = 0; i < 20; i++) {
   await page.waitForFunction(() => /^[a-h][1-8]\?$/.test(document.querySelector('.sess-prompt')?.textContent ?? ''), null, { timeout: 15000 });
   const p = await prompt();

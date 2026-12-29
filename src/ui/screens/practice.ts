@@ -1,6 +1,7 @@
 // Free practice: games and simuls, puzzles, drills and sprints. Choices are remembered.
 import { BOT_LEVELS } from '../../chess/bot.ts';
 import { EXERCISES } from '../../training/exercises.ts';
+import { LESSONS } from '../../training/lessons.ts';
 import { GAME_LEVELS, POSITION_LEVELS, THEME_NAMES } from '../../training/puzzlegen.ts';
 import { weakestThemes } from '../../training/weakness.ts';
 import type { Launch } from '../../training/types.ts';
@@ -101,7 +102,7 @@ export function practiceScreen(): HTMLElement {
     ),
   );
 
-  left.append(planeCard());
+  left.append(ladderCard(), planeCard());
 
   // ----- drills -----
   const drills = h('div', { class: 'drills' });
@@ -136,7 +137,7 @@ export function practiceScreen(): HTMLElement {
               showBest();
             },
           ),
-          h('div', { class: 'drill-buttons' }, best, def.sprintable ? h('button', { class: 'btn small', type: 'button', title: 'As many right answers as you can in 60 seconds', onclick: () => void startSession({ type: 'exercise', exercise: id, rounds: def.rounds, level, sprintSec: 60 }) }, icon('bolt', 16), 'Sprint') : null, h('button', { class: 'btn small primary', type: 'button', 'aria-label': `Start ${def.title}`, onclick: () => void startSession({ type: 'exercise', exercise: id, rounds: def.rounds, level }) }, 'Start')),
+          h('div', { class: 'drill-buttons' }, best, LESSONS[id] ? h('button', { class: 'btn small', type: 'button', 'aria-label': `Lesson: ${def.title}`, onclick: () => void startSession({ type: 'exercise', exercise: id, rounds: def.rounds, level, lesson: true }) }, 'Lesson') : null, def.sprintable ? h('button', { class: 'btn small', type: 'button', title: 'As many right answers as you can in 60 seconds', onclick: () => void startSession({ type: 'exercise', exercise: id, rounds: def.rounds, level, sprintSec: 60 }) }, icon('bolt', 16), 'Sprint') : null, h('button', { class: 'btn small primary', type: 'button', 'aria-label': `Start ${def.title}`, onclick: () => void startSession({ type: 'exercise', exercise: id, rounds: def.rounds, level }) }, 'Start')),
         ),
       ),
     );
@@ -218,6 +219,24 @@ const COLORS: { value: GameColor; label: string }[] = [
   { value: 'black', label: 'Black' },
   { value: 'random', label: 'Random' },
 ];
+
+/** Memory ladder: one more piece to remember each time. */
+function ladderCard(): HTMLElement {
+  const { best, next } = data.ladder;
+  const start = (n: number): void => void startSession({ type: 'ladder', start: n });
+  return h(
+    'section',
+    { class: 'card ladder-card' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Memory ladder'), best ? pill(`Best: ${best}`, 'accent') : icon('board', 22)),
+    h('p', { class: 'muted' }, 'Look at the board, hide it, and put the pieces back from memory. It starts with one piece, and every time you get it right there is one more.'),
+    h(
+      'div',
+      { class: 'ladder-start' },
+      h('button', { class: 'btn primary big', type: 'button', onclick: () => start(next) }, icon('play', 18), next > 1 ? `Go on with ${next} pieces` : 'Start with 1 piece'),
+      next > 1 ? h('button', { class: 'btn', type: 'button', onclick: () => start(1) }, 'Start from 1') : null,
+    ),
+  );
+}
 
 /** Plane mode: type moves in notation, hear and see the reply, open the board when needed. Works offline. */
 function planeCard(): HTMLElement {

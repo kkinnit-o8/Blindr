@@ -3,9 +3,12 @@ import { SessionShell } from './shell.ts';
 import { runExercise } from './exercise.ts';
 import { runPuzzles } from './puzzle.ts';
 import { lastGameRecordId, runGame } from './game.ts';
+import { runLadder } from './ladder.ts';
+import { runLesson } from './lesson.ts';
 import { EXERCISES } from '../../training/exercises.ts';
 import { CORE_STEPS, STEPS, isUnlocked, recordStepAttempt } from '../../training/path.ts';
 import type { Step } from '../../training/path.ts';
+import { lessonDue } from '../../training/lessons.ts';
 import type { Launch, SessionResult } from '../../training/types.ts';
 import { isAbort, voice } from '../../voice/speech.ts';
 import { h } from '../dom.ts';
@@ -32,6 +35,7 @@ export function sessionActive(): boolean {
 }
 
 export function launchTitle(l: Launch): string {
+  if (l.type === 'ladder') return 'Memory ladder';
   if (l.type === 'exercise') return l.sprintSec ? `${EXERCISES[l.exercise].title} · ${l.sprintSec}s sprint` : EXERCISES[l.exercise].title;
   if (l.type === 'puzzles') {
     if (l.source === 'mistakes') return 'Your mistakes';
@@ -53,6 +57,8 @@ function resultStats(res: SessionResult): HTMLElement {
     else tiles.push(stat('Correct', `${res.correct}/${res.total}`), stat('Accuracy', `${pct(res.correct, res.total)}%`), stat('Avg time', `${(res.avgMs / 1000).toFixed(1)}s`));
   } else if (res.type === 'puzzles') {
     tiles.push(stat('Solved first try', `${res.solved}/${res.total}`), stat('Accuracy', `${pct(res.solved, res.total)}%`));
+  } else if (res.type === 'ladder') {
+    tiles.push(stat('Most pieces', res.best || '–'), stat('Previous best', res.prevBest || '–'), stat('Right', `${res.right}/${res.tries}`));
   } else {
     const n = (r: string): number => res.boards.filter((b) => b.result === r).length;
     tiles.push(stat('Points', `${res.points}/${res.boards.length}`), stat('Won · Drawn · Lost', `${n('win')} · ${n('draw')} · ${n('loss')}`), stat('Peeks', res.peeks), stat('Assists', res.assists));
@@ -67,6 +73,7 @@ function headline(res: SessionResult): string {
     return p === 100 ? 'Flawless' : p >= 85 ? 'Strong set' : p >= 60 ? 'Set complete' : 'Tough set';
   }
   if (res.type === 'puzzles') return res.total && res.solved === res.total ? 'Clean sweep' : 'Puzzles complete';
+  if (res.type === 'ladder') return res.best > res.prevBest ? 'New personal best' : res.best ? `${res.best} piece${res.best === 1 ? '' : 's'} remembered` : 'Not this time';
   if (res.boards.length > 1) return res.boards.every((b) => b.result === 'win') ? 'Simul swept' : 'Simul finished';
   const r = res.boards[0]?.result;
   return r === 'win' ? 'You won' : r === 'loss' ? 'You lost' : r === 'draw' ? 'Draw' : 'Game over';
@@ -87,15 +94,19 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   voice.unlock();
   const step: Step | undefined = stepId ? STEPS.find((s) => s.id === stepId) : undefined;
   const title = step ? step.title : launchTitle(launch);
-  const shell = new SessionShell(title, { typed: launch.type === 'game' && launch.typed });
+  const shell = new SessionShell(title, { typed: launch.type === 'game' && launch.typed, visual: launch.type === 'ladder' });
   active = shell;
   const prevRecord = lastGameRecordId();
   let res: SessionResult | null = null;
   let aborted = false;
   let failure = '';
   try {
-    if (launch.type === 'exercise') res = await runExercise(shell, launch);
+    if (launch.type === 'exercise') {
+      if (!launch.sprintSec && (launch.lesson || lessonDue(launch.exercise))) await runLesson(shell, launch.exercise);
+      res = await runExercise(shell, launch);
+    }
     else if (launch.type === 'puzzles') res = await runPuzzles(shell, launch);
+    else if (launch.type === 'ladder') res = await runLadder(shell, launch);
     else res = await runGame(shell, launch, stepId);
   } catch (e) {
     if (!isAbort(e)) {
@@ -123,7 +134,8 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
   };
   const again = (): void => {
     close({ keepHistory: true });
-    void startSession(launch.type === 'game' ? { ...launch, resume: false } : launch, stepId);
+    // The ladder goes on where it stopped.
+    void startSession(launch.type === 'game' ? { ...launch, resume: false } : launch.type === 'ladder' ? { ...launch, start: data.ladder.next } : launch.type === 'exercise' ? { ...launch, lesson: false } : launch, stepId);
   };
   const newRecord = launch.type === 'game' && lastGameRecordId() !== prevRecord ? lastGameRecordId() : '';
   const review = newRecord ? (): void => close({ navigateTo: `#/review/${newRecord}` }) : null;
@@ -168,7 +180,7 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
     } else if (res.type === 'puzzles' && res.total === 0) {
       content.append(hero('check', 'neutral', title, 'Nothing to do here', launch.type === 'puzzles' && launch.source === 'missed' ? 'No missed puzzle is due right now. They come back after 1, 3, 7 and 21 days.' : 'There are no puzzles of this kind at the moment.'));
     } else {
-      content.append(hero(res.type === 'exercise' && res.sprint?.isBest ? 'trophy' : 'check', 'pass', title, headline(res)));
+      content.append(hero((res.type === 'exercise' && res.sprint?.isBest) || (res.type === 'ladder' && res.best > res.prevBest) ? 'trophy' : 'check', 'pass', title, headline(res)));
       speak.push(spokenSummary(res));
     }
     if (!(res.type === 'puzzles' && res.total === 0)) content.append(resultStats(res));
@@ -207,13 +219,13 @@ export async function startSession(launch: Launch, stepId?: string): Promise<voi
       btn('Resume now', resume, true, 'play'),
     );
   } else {
-    actions.append(btn(aborted && launch.type === 'game' ? 'New game' : 'Again', again, false, 'repeat'));
+    actions.append(btn(aborted && launch.type === 'game' ? 'New game' : launch.type === 'ladder' ? `Go on with ${data.ladder.next}` : 'Again', again, false, 'repeat'));
     if (review) actions.append(btn(res && res.type === 'game' && res.boards.length > 1 ? 'Review the games' : 'Review the game', review, false, 'list'));
     if (goNext) actions.append(btn('Done', () => close()), btn('Next step', goNext, true, 'chevronRight'));
     else actions.append(btn('Done', () => close(), true));
   }
   content.append(actions);
-  const voiceOk = !(launch.type === 'game' && launch.typed) && data.settings.voiceEnabled && voice.sttSupported && !voice.sttBlocked && data.settings.handsFree;
+  const voiceOk = launch.type !== 'ladder' && !(launch.type === 'game' && launch.typed) && data.settings.voiceEnabled && voice.sttSupported && !voice.sttBlocked && data.settings.handsFree;
   if (voiceOk && !failure) content.append(h('p', { class: 'small faint result-voice' }, icon('mic', 14), ` Say "again"${review ? ', "review"' : ''}${goNext ? ', "next"' : ''} or "done".`));
 
   shell.showResult(content);

@@ -4,7 +4,7 @@ export type Strictness = 'free' | 'nopeek' | 'pure';
 
 export type Launch =
   /** `sprintSec`: timed sprint (answer as many as you can) instead of a fixed number of rounds. */
-  | { type: 'exercise'; exercise: ExerciseId; rounds: number; level: number; sprintSec?: number }
+  | { type: 'exercise'; exercise: ExerciseId; rounds: number; level: number; sprintSec?: number; /** start with the lesson, seen before or not */ lesson?: boolean }
   /**
    * `source`: 'position' / 'game' come from the puzzle bank; 'mistakes' are built from the user's own
    * game blunders; 'missed' are bank puzzles the user failed that are due for a retry.
@@ -14,7 +14,19 @@ export type Launch =
    * `resume`: continue the checkpointed game in `data.active` instead of starting a new one.
    * `typed`: plane mode. Moves are typed in notation, the mic stays off and the board can be kept open.
    */
-  | { type: 'game'; boards: number; level: string; color: 'white' | 'black' | 'random' | 'alternate'; strict: Strictness; resume?: boolean; typed?: boolean };
+  | { type: 'game'; boards: number; level: string; color: 'white' | 'black' | 'random' | 'alternate'; strict: Strictness; resume?: boolean; typed?: boolean }
+  /** Memory ladder: rebuild `start` pieces from memory, then one more each time it is right. */
+  | { type: 'ladder'; start: number };
+
+export interface LadderResult {
+  type: 'ladder';
+  /** most pieces rebuilt correctly in this run (0 = none) */
+  best: number;
+  /** personal best before this run */
+  prevBest: number;
+  right: number;
+  tries: number;
+}
 
 export type PuzzleSource = 'position' | 'game' | 'mistakes' | 'missed';
 
@@ -49,4 +61,4 @@ export interface GameSessionResult {
   debrief?: string[];
 }
 
-export type SessionResult = ExerciseResult | PuzzleResult | GameSessionResult;
+export type SessionResult = ExerciseResult | PuzzleResult | GameSessionResult | LadderResult;
