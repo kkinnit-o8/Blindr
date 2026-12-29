@@ -200,7 +200,7 @@ describe('on-device generation', () => {
       if (r.done) it = gamePuzzleSteps(3, rng, { maxNodes: 10_000, fastBots: true });
     }
     expect(worst).toBeLessThan(500);
-  });
+  }, 30000); // 550 tries: the whole loop takes over 5 s on a slow CI machine
   it('generatePuzzle yields to the event loop while it works and honours the theme', async () => {
     let ticks = 0;
     const timer = setInterval(() => ticks++, 5);
